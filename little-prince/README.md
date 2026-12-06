@@ -1,6 +1,6 @@
 # 小王子 · 星星的旅程
 
-靈感來自《小王子》故事的 3D 網頁遊戲。所有模型都是用 Three.js 基本幾何體做成的原創卡通渲染美術（不使用原書插圖），音樂與音效由 WebAudio 即時產生，所以不用載入任何外部檔案。
+靈感來自《小王子》故事的 3D 網頁遊戲。畫面採用 3D 動畫電影風格：物理材質（皮膚與布料的柔光、玻璃與眼睛的光澤）、會眨眼的大眼睛、圓潤誇張的角色比例、暖色主光加冷色輪廓光、柔和陰影、泛光（bloom）與色調映射。所有模型都是用 Three.js 基本幾何體做成的原創美術（不使用原書插圖），音樂與音效由 WebAudio 即時產生，所以不用載入任何外部檔案。
 
 ## 遊玩方式
 
@@ -36,4 +36,4 @@ cd little-prince && python3 -m http.server 8000
 - `js/levels.js`：五個章節與結局
 - `js/models.js`：程序生成的角色與道具
 - `js/audio.js`：程序生成的音樂盒配樂與音效
-- `lib/three.module.min.js`：Three.js r170（MIT 授權）
+- `lib/three.module.min.js`、`lib/addons/`：Three.js r170 與後製特效、環境光模組（MIT 授權）

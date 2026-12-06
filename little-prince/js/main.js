@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { Audio } from './audio.js';
 import * as MD from './models.js';
 import { LEVELS, playEnding } from './levels.js';
+import { EffectComposer } from '../lib/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from '../lib/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from '../lib/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from '../lib/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from '../lib/addons/environments/RoomEnvironment.js';
 
 const $ = id => document.getElementById(id);
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -14,9 +19,20 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 0.95;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 900);
-addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+// image-based lighting: soft studio fill + reflections
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.4;
+// cinematic post: bloom + filmic tone mapping
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.4, 0.5, 1.15);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ---------------------------------------------------------------- sky
 const skyMat = new THREE.ShaderMaterial({
@@ -28,17 +44,18 @@ const skyMat = new THREE.ShaderMaterial({
     float h21(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5); }
     void main(){
       vec3 d = normalize(vDir); float h = dot(d, uUp); float s = max(dot(d, uSun), 0.);
-      vec3 night = mix(vec3(.05,.07,.18), vec3(.12,.12,.30), smoothstep(-.6,.9,h));
-      vec3 day = mix(vec3(.88,.76,.64), vec3(.36,.56,.84), smoothstep(-.4,.45,h));
-      vec3 dusk = mix(vec3(1.,.58,.38), vec3(.36,.27,.52), smoothstep(-.2,.7,h));
+      vec3 night = mix(vec3(.10,.16,.36), vec3(.05,.07,.22), smoothstep(-.3,.9,h));
+      vec3 day = mix(vec3(.74,.86,1.), vec3(.24,.50,.93), smoothstep(-.2,.7,h));
+      vec3 dusk = mix(vec3(1.,.55,.32), vec3(.42,.30,.66), smoothstep(-.15,.65,h));
       float dayT = smoothstep(-.15,.45,uDay), duskT = 1. - smoothstep(0., .45, abs(uDay - .05));
       vec3 col = mix(night, day, dayT); col = mix(col, dusk, duskT * .85);
-      col += vec3(1.,.75,.45) * pow(s, 8.) * (.18 + duskT * .45) * (1. - uSpace*.6);
-      col += vec3(1.,.95,.8) * smoothstep(.9985, .9993, s);
+      col += vec3(1.,.75,.45) * pow(s, 12.) * (.12 + duskT * .3) * (1. - uSpace*.6);
+      col += vec3(4.,3.4,2.6) * smoothstep(.9985, .9993, s);
       // soft nebula washes (watercolor-ish)
       float n = sin(d.x*3.1+d.y*1.7)*sin(d.z*2.3-d.y*2.9)*.5+.5;
       col += vec3(.25,.12,.35) * n * (1.-dayT) * .25;
-      col = mix(col, mix(vec3(.04,.05,.14), vec3(.14,.10,.26), n), uSpace);
+      col = mix(col, mix(vec3(.06,.08,.22), vec3(.22,.14,.38), n), uSpace);
+      col = pow(max(col, 0.), vec3(2.2)) * 0.8; // authored in sRGB -> linear HDR
       gl_FragColor = vec4(col, 1.);
       #include <colorspace_fragment>
     }`
@@ -70,8 +87,10 @@ const starField = (() => {
 })();
 
 // ---------------------------------------------------------------- lights
-const hemi = new THREE.HemisphereLight(0xfff4e0, 0x4a4070, 1.1); scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xfff0d8, 2.4); sun.castShadow = true;
+const hemi = new THREE.HemisphereLight(0xfff4e0, 0x4a4070, 0.6); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff0d8, 3.2); sun.castShadow = true;
+// cool rim light from behind the subject (relative to camera) for that animated-film edge glow
+const rim = new THREE.DirectionalLight(0x9ac8ff, 1.6); scene.add(rim); scene.add(rim.target);
 sun.shadow.mapSize.setScalar(innerWidth > 900 ? 4096 : 2048); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
 scene.add(sun); scene.add(sun.target);
 
@@ -432,7 +451,7 @@ G.travel = async (dest) => {
   const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: 0xf4ecd8, transparent: true, opacity: 0.7 }));
   lines.frustumCulled = false; grp.add(lines);
   for (let i = 0; i < 10; i++) { const b = MD.makeBird(i % 3 ? 0xf4f0e8 : 0xd8d0e8); b.root.rotation.y = Math.PI; rig.add(b.root); b.off = V3((Math.random() - 0.5) * 1.6, 0.9 + Math.random() * 0.8, (Math.random() - 0.5) * 1.2); b.ph = Math.random() * 6; birds.push(b); }
-  hemi.intensity = 1.2; sun.intensity = 2.2;
+  hemi.intensity = 0.7; sun.intensity = 3;
   const lightDir = V3().set(0.5, 1, 0.6).normalize();
   const items = []; const SPEED = 26; const DUR = 24;
   let t = 0, spawnT = 0, px = 0, py = 0, vx = 0, vy = 0, got = 0;
@@ -511,7 +530,7 @@ function loop(now) {
   if (G.mode === 'level' || G.mode === 'title') {
     if (G.mode === 'level') updatePlayer(dt);
     else if (G.planet) { // title: slowly spin
-      titleSpin.a += dt * 0.12;
+      if (!G.titleSpinOff) titleSpin.a += dt * 0.12;
       G.group.rotation.y = titleSpin.a;
       prince.update(dt, 0, { wind: 0.4 }); prince.root.getWorldPosition(princeWorld);
     }
@@ -521,10 +540,11 @@ function loop(now) {
     skyMat.uniforms.uUp.value.copy(up); skyMat.uniforms.uSun.value.copy(G.sunDir); skyMat.uniforms.uDay.value = day;
     const dayT = THREE.MathUtils.smoothstep(day, -0.25, 0.45);
     starField.material.uniforms.uOp.value = 1 - dayT * 0.85;
-    sun.intensity = 0.4 + 2.2 * THREE.MathUtils.smoothstep(day, -0.35, 0.2);
-    sun.color.setHex(0xffa060).lerp(new THREE.Color(0xfff2dc), THREE.MathUtils.smoothstep(day, 0.0, 0.5));
-    hemi.intensity = 1.15 + 0.2 * dayT;
-    hemi.color.setHex(0xa8b0f0).lerp(new THREE.Color(0xfff4e0), dayT);
+    sun.intensity = 0.5 + 3.0 * THREE.MathUtils.smoothstep(day, -0.35, 0.2);
+    sun.color.setHex(0xff9a50).lerp(new THREE.Color(0xfff2dc), THREE.MathUtils.smoothstep(day, 0.0, 0.5));
+    hemi.intensity = 0.75 + 0.15 * dayT;
+    scene.environmentIntensity = 0.3 + 0.15 * dayT;
+    hemi.color.setHex(0x8ea0ff).lerp(new THREE.Color(0xfff4e0), dayT);
     const sr = G.planet ? Math.min(G.planet.radius * 1.4, 8) : 6;
     const cam = sun.shadow.camera;
     if (cam.right !== sr) { cam.left = -sr; cam.right = sr; cam.top = sr; cam.bottom = -sr; cam.near = 0.5; cam.far = sr * 6; cam.updateProjectionMatrix(); }
@@ -539,13 +559,15 @@ function loop(now) {
   sky.position.copy(camera.position); starField.position.copy(camera.position);
   starField.material.uniforms.uTime.value = G.time;
   G.starLaugh = starField.material.uniforms.uLaugh;
-  renderer.render(scene, camera);
+  // rim light sits opposite the camera, aimed at the prince
+  rim.target.position.copy(camLook); rim.position.copy(camLook).multiplyScalar(2).sub(camera.position).addScaledVector(camera.up, 2);
+  composer.render();
 }
 
 // ---------------------------------------------------------------- title & story
 async function showTitle() {
   clearLevel(); G.mode = 'title';
-  const pl = G.setPlanet({ radius: 2.2, colors: [0xd9b98a, 0xc29a6a, 0x9ab86a], detail: 16 });
+  const pl = G.setPlanet({ radius: 2.2, colors: [0xf2b878, 0xdc8a4c, 0x9ab868], detail: 16 });
   const v = MD.makeVolcano(true, 0.7); MD.placeOn(pl, v.root, MD.sph(30, 120)); G.group.add(v.root); G.onUpdate(dt => v.update(dt));
   const rose = MD.makeRose(); rose.dome.visible = true; MD.placeOn(pl, rose.root, MD.sph(55, -40)); G.group.add(rose.root); G.onUpdate(dt => rose.update(dt));
   MD.placeOn(pl, prince.root, MD.sph(80, 20), -0.02, 0.4); G.group.add(prince.root);

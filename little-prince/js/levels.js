@@ -109,10 +109,10 @@ function grass(G, n, seed, color = 0x7fae5a) {
 // ================================================================= Chapter 1: B612
 const B612 = {
   chapter: '第一章 · 小行星 B612', mood: 'home',
-  preview: { radius: 4.5, colors: [0xdcbf8f, 0xc59d6a, 0x9cbf6e] },
+  preview: { radius: 4.5, colors: [0xf2b878, 0xdc8a4c, 0x9ab868] },
   build(G) {
     const s = this.s = {};
-    const pl = G.setPlanet({ radius: 4.5, colors: [0xdcbf8f, 0xc59d6a, 0x9cbf6e], amp: 0.05, detail: 28, speed: 2.2 });
+    const pl = G.setPlanet({ radius: 4.5, colors: [0xf2b878, 0xdc8a4c, 0x9ab868], amp: 0.05, detail: 28, speed: 2.2 });
     G.sunDir.set(0.2, 0.9, 0.4).normalize(); G.sunAxis.set(0.3, 0.1, 1).normalize(); G.sunSpeed = Math.PI * 2 / 160;
     s.volcanoes = [[sph(25, 95), true], [sph(-5, 125), true], [sph(40, 150), false]].map(([d, act], i) => {
       const v = MD.makeVolcano(act, act ? 1.15 : 0.95); G.place(v.root, d, -0.05, i); G.obstacle(d, 0.65); G.onUpdate(dt => v.update(dt)); v.dir = d; return v;
@@ -242,10 +242,10 @@ const B612 = {
 // ================================================================= Chapter 2: the King
 const KING = {
   chapter: '第二章 · 國王的星球', mood: 'king',
-  preview: { radius: 3.2, colors: [0xbaa8d8, 0x9c88c0, 0xe0d0ee], seed: 2 },
+  preview: { radius: 3.2, colors: [0xb48ae4, 0x8a62c8, 0xeacbff], seed: 2 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 3.2, colors: [0xbaa8d8, 0x9c88c0, 0xe0d0ee], amp: 0.04, detail: 24, seed: 2, speed: 2 });
+    G.setPlanet({ radius: 3.2, colors: [0xb48ae4, 0x8a62c8, 0xeacbff], amp: 0.04, detail: 24, seed: 2, speed: 2 });
     G.sunDir.copy(sph(5, 40)).normalize(); G.sunSpeed = 0;
     s.throne = MD.makeThrone(); G.place(s.throne, sph(25, 0), -0.03, Math.PI); G.obstacle(sph(25, 0), 0.6);
     s.king = MD.makeKing(); s.throne.add(s.king.root); s.king.root.position.set(0, 0.18, 0.05); s.king.root.scale.setScalar(1.1);
@@ -328,10 +328,10 @@ const KING = {
 // ================================================================= Chapter 3: the Lamplighter
 const LAMP = {
   chapter: '第三章 · 點燈人的星球', mood: 'lamp',
-  preview: { radius: 2.4, colors: [0x8fc4c0, 0x6aa8a8, 0xbfe0d8], seed: 4 },
+  preview: { radius: 2.4, colors: [0x5ccab8, 0x2fa098, 0xaaf2da], seed: 4 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 2.4, colors: [0x8fc4c0, 0x6aa8a8, 0xbfe0d8], amp: 0.04, detail: 22, seed: 4, speed: 1.8, camDist: 5 });
+    G.setPlanet({ radius: 2.4, colors: [0x5ccab8, 0x2fa098, 0xaaf2da], amp: 0.04, detail: 22, seed: 4, speed: 1.8, camDist: 5 });
     s.lampDir = sph(20, 0);
     G.sunDir.copy(sph(20, 0)).applyAxisAngle(V3(0, 1, 0), -0.4); G.sunAxis.set(0, 1, 0.15).normalize(); G.sunSpeed = 0;
     s.lamp = MD.makeLampPost(); G.place(s.lamp.root, s.lampDir, -0.03); G.obstacle(s.lampDir, 0.25);
@@ -387,10 +387,10 @@ const LAMP = {
 // ================================================================= Chapter 4: the Businessman
 const BIZ = {
   chapter: '第四章 · 商人的星球', mood: 'biz',
-  preview: { radius: 3.4, colors: [0x9aa6b8, 0x7a869a, 0xc0c8d4], seed: 6 },
+  preview: { radius: 3.4, colors: [0x8aa2cc, 0x5c74a4, 0xcad6ee], seed: 6 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 3.4, colors: [0x9aa6b8, 0x7a869a, 0xc0c8d4], amp: 0.05, detail: 24, seed: 6, speed: 2.2 });
+    G.setPlanet({ radius: 3.4, colors: [0x8aa2cc, 0x5c74a4, 0xcad6ee], amp: 0.05, detail: 24, seed: 6, speed: 2.2 });
     G.sunDir.copy(sph(30, 20)); G.sunAxis.set(0.2, 1, 0).normalize(); G.sunSpeed = Math.PI * 2 / 90;
     s.desk = MD.makeDesk(); G.place(s.desk, sph(20, 0), -0.03, Math.PI); G.obstacle(sph(20, 0), 0.6);
     s.man = MD.makeBusinessman(); G.place(s.man.root, sph(28, 0), -0.03, Math.PI);
@@ -454,11 +454,11 @@ const BIZ = {
 // ================================================================= Chapter 5: Earth
 const EARTH = {
   chapter: '第五章 · 地球的沙漠', mood: 'earth',
-  preview: { radius: 9, colors: [0xe8c98a, 0xd6aa6a, 0xf2dcae], seed: 8 },
+  preview: { radius: 9, colors: [0xf8c272, 0xe29a50, 0xffe2aa], seed: 8 },
   build(G) {
     const s = this.s = {};
     const R = 14;
-    G.setPlanet({ radius: R, colors: [0xe8c98a, 0xd6aa6a, 0xf2dcae], amp: 0.025, freq: 2.4, detail: 56, seed: 8, speed: 3.4, camDist: 6, stripes: 60 });
+    G.setPlanet({ radius: R, colors: [0xf8c272, 0xe29a50, 0xffe2aa], amp: 0.025, freq: 2.4, detail: 56, seed: 8, speed: 3.4, camDist: 6, stripes: 60 });
     G.dayOverride = 0.55;
     s.spots = { start: sph(0, 0), plane: sph(9, 14), snake: sph(-5, -9), tree: sph(-14, 48), garden: sph(24, 95), well: sph(-28, -55) };
     const pl = MD.makePlane(); s.plane = pl; G.place(pl.root, s.spots.plane, -0.05, 2.2); G.obstacle(s.spots.plane, 1.1);
@@ -687,7 +687,7 @@ export async function playEnding(G) {
   // back home on B612
   G.clearLevel(); G.mode = 'title'; G.group.add(G.prince.root);
   G.audio.setMood('home');
-  const pl = G.setPlanet({ radius: 2.2, colors: [0xdcbf8f, 0xc59d6a, 0x9cbf6e], detail: 16 });
+  const pl = G.setPlanet({ radius: 2.2, colors: [0xf2b878, 0xdc8a4c, 0x9ab868], detail: 16 });
   const rose = MD.makeRose(); rose.dome.visible = false; MD.placeOn(pl, rose.root, sph(60, -25)); G.group.add(rose.root); G.onUpdate(dt => rose.update(dt));
   const box = MD.makeBox(); MD.placeOn(pl, box, sph(65, 45), 0, 0.6); G.group.add(box);
   [[30, 120], [10, 160]].forEach(([a, b]) => { const v = MD.makeVolcano(true, 0.6); MD.placeOn(pl, v.root, sph(a, b)); v.dirty = false; G.group.add(v.root); G.onUpdate(dt => v.update(dt)); });
