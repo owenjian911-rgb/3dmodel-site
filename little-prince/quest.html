@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>小王子 · 星橋大冒險</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&family=Noto+Serif+TC:wght@700;900&display=swap" rel="stylesheet">
+<style>
+  /* VOICE: a bright storybook adventure: cheerful, brave, a little dreamy
+     PICTURE: the floating islands fill the screen; UI is small, rounded, glassy
+     COLOUR/TYPE: cream cards, rose pink for petals, sunflower gold for stars, night blue ink */
+  :root{ --ink:#241d3a; --card:rgba(255,251,244,.93); --gold:#ffc93c; --gold2:#ff9f1c; --rose:#ef4f72; --night:#10142e; --sh:0 10px 30px rgba(16,10,44,.3),0 2px 6px rgba(16,10,44,.2); }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--night);font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;font-weight:500;color:var(--ink);-webkit-user-select:none;user-select:none;touch-action:none}
+  canvas#game{position:fixed;inset:0;width:100%;height:100%;display:block}
+  .hidden{display:none!important}
+  button{font:inherit;cursor:pointer;border:0}
+  #fade{position:fixed;inset:0;z-index:20;pointer-events:none;background:#000;opacity:0;transition:opacity .5s ease}
+
+  #loading{position:fixed;inset:0;z-index:30;display:grid;place-items:center;background:var(--night);color:#fff;font-size:15px;letter-spacing:.1em;text-align:center;line-height:2}
+
+  /* HUD */
+  #hud{position:fixed;inset:0;pointer-events:none}
+  .pill{background:var(--card);border-radius:999px;box-shadow:var(--sh);padding:7px 14px;font-weight:900;font-size:15px;display:inline-flex;align-items:center;gap:8px;backdrop-filter:blur(6px)}
+  #hudL{position:absolute;top:14px;left:14px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+  #hearts{color:var(--rose);letter-spacing:2px;font-size:18px}
+  #hearts .off{color:#d8cfd6}
+  #hudR{position:absolute;top:14px;right:14px;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+  #stars b{color:#e09000}
+  #petals span{display:inline-block;width:16px;height:16px;border-radius:60% 0 60% 0;background:#e5dbe0;transform:rotate(45deg)}
+  #petals span.on{background:linear-gradient(135deg,#ff8fae,var(--rose));box-shadow:0 0 8px rgba(239,79,114,.7)}
+  #stage{position:absolute;top:16px;left:50%;transform:translateX(-50%);color:#fff;font-weight:900;font-size:15px;letter-spacing:.12em;text-shadow:0 2px 10px rgba(10,6,40,.7);white-space:nowrap}
+  #timer{font-variant-numeric:tabular-nums}
+  #topBtns{position:absolute;bottom:14px;right:14px;display:flex;gap:8px;pointer-events:auto}
+  .round{width:42px;height:42px;border-radius:50%;background:var(--card);box-shadow:var(--sh);font-size:18px;font-weight:900;color:var(--ink)}
+  #toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);color:#fff;font-weight:900;font-size:22px;letter-spacing:.1em;text-shadow:0 3px 14px rgba(10,6,40,.8);opacity:0;transition:opacity .3s;white-space:nowrap}
+  #toast.show{opacity:1}
+  #say{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);max-width:min(560px,86vw);background:var(--card);border-radius:20px;box-shadow:var(--sh);padding:12px 18px;font-size:15px;line-height:1.7;opacity:0;transition:opacity .4s}
+  #say.show{opacity:1}
+  #say b{color:#c06000;margin-right:8px}
+
+  /* overlays */
+  .ov{position:fixed;inset:0;z-index:12;display:grid;place-items:center;background:radial-gradient(ellipse at center,rgba(16,12,50,.25),rgba(8,6,28,.72));padding:18px}
+  .card{background:var(--card);border-radius:28px;box-shadow:var(--sh);padding:26px 28px;width:min(440px,94vw);text-align:center}
+  .card h2{margin:0 0 6px;font-family:"Noto Serif TC",serif;font-size:30px;font-weight:900;letter-spacing:.08em}
+  .card p{margin:6px 0;line-height:1.8}
+  .btn{display:inline-block;margin:8px 5px 0;padding:12px 22px;border-radius:999px;font-weight:900;font-size:16px;letter-spacing:.08em;background:linear-gradient(180deg,#ffd45c,var(--gold2));color:#3a2200;box-shadow:0 6px 0 #c87400,0 10px 20px rgba(200,116,0,.35)}
+  .btn:active{transform:translateY(3px);box-shadow:0 3px 0 #c87400}
+  .btn.ghost{background:#fff;color:var(--ink);box-shadow:0 6px 0 #cfc4d8}
+  .stat{display:flex;justify-content:center;gap:18px;margin:12px 0 4px;font-weight:900;font-size:17px}
+
+  #title{background:linear-gradient(180deg,rgba(8,8,30,.15),rgba(8,6,28,.55))}
+  #title .wrap{text-align:center;color:#fff;width:min(760px,96vw)}
+  #title h1{margin:0;font-family:"Noto Serif TC",serif;font-size:clamp(40px,8vw,74px);font-weight:900;letter-spacing:.14em;text-shadow:0 6px 30px rgba(10,6,50,.7)}
+  #title .sub{font-size:clamp(14px,2.4vw,19px);letter-spacing:.4em;margin:2px 0 18px;color:#ffe9a8;text-shadow:0 2px 10px rgba(10,6,50,.8)}
+  #stages{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:0 auto 16px}
+  .st{background:var(--card);color:var(--ink);border-radius:18px;padding:10px 6px 9px;box-shadow:var(--sh);font-weight:900;font-size:13px;line-height:1.4;transition:transform .15s}
+  .st:hover{transform:translateY(-3px)}
+  .st .n{font-size:22px;color:#e08a00}
+  .st .p{color:var(--rose);letter-spacing:1px}
+  .st.lock{opacity:.5;cursor:not-allowed}
+  .help{font-size:13px;color:#fff;opacity:.9;line-height:2;text-shadow:0 1px 6px rgba(0,0,0,.6)}
+  .help kbd{background:rgba(255,255,255,.2);border-radius:6px;padding:1px 7px;font-family:inherit}
+  @media (max-width:620px){ #stages{grid-template-columns:repeat(3,1fr)} .help .kb{display:none} }
+
+  /* touch */
+  #touch{position:fixed;inset:0;pointer-events:none}
+  #stick{position:absolute;left:28px;bottom:28px;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.16);border:2px solid rgba(255,255,255,.35);pointer-events:auto}
+  #stick i{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px;border-radius:50%;background:rgba(255,255,255,.75)}
+  #tJump,#tDash{position:absolute;border-radius:50%;background:rgba(255,251,244,.85);box-shadow:var(--sh);pointer-events:auto;font-weight:900;color:var(--ink)}
+  #tJump{right:30px;bottom:40px;width:88px;height:88px;font-size:18px}
+  #tDash{right:132px;bottom:30px;width:64px;height:64px;font-size:14px}
+</style>
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.min.js" } }
+</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="fade"></div>
+<div id="loading">正在把星星串成橋……</div>
+
+<div id="hud" class="hidden">
+  <div id="hudL"><div class="pill" id="hearts"></div><div class="pill" id="timer">0:00</div></div>
+  <div id="stage"></div>
+  <div id="hudR"><div class="pill" id="stars">★ <b>0</b>/0</div><div class="pill" id="petals"><span></span><span></span><span></span></div></div>
+  <div id="toast"></div>
+  <div id="say"></div>
+  <div id="topBtns"><button class="round" id="bMute" title="聲音">♪</button><button class="round" id="bPause" title="暫停">❚❚</button></div>
+</div>
+
+<div id="touch" class="hidden"><div id="stick"><i></i></div><button id="tDash">衝刺</button><button id="tJump">跳</button></div>
+
+<div id="title" class="ov hidden">
+  <div class="wrap">
+    <h1>小王子</h1>
+    <div class="sub">星 橋 大 冒 險</div>
+    <div id="stages"></div>
+    <button class="btn" id="bStart">開始冒險</button>
+    <p class="help"><span class="kb"><kbd>WASD</kbd>/<kbd>方向鍵</kbd> 移動 · <kbd>空白</kbd> 跳（空中再按一次：狐火二段跳） · <kbd>Shift</kbd> 衝刺 · 拖曳滑鼠轉視角<br></span>
+      收集星星和三片玫瑰花瓣，踩扁搗蛋鬼，抵達候鳥的光圈就過關！</p>
+  </div>
+</div>
+
+<div id="intro" class="ov hidden"><div class="card"><h2 id="iName"></h2><p id="iSub" style="color:#8a7aa0;font-weight:700"></p><p id="iLine"></p><button class="btn" id="bGo">出發！</button></div></div>
+<div id="pause" class="ov hidden"><div class="card"><h2>暫停</h2><button class="btn" id="bResume">繼續</button><button class="btn ghost" id="bRetry">重新開始</button><button class="btn ghost" id="bMenu">選關</button></div></div>
+<div id="clear" class="ov hidden"><div class="card"><h2>過關！</h2><p id="cName"></p><div class="stat"><span id="cTime"></span><span id="cStars"></span><span id="cPetals"></span></div><p id="cBest" style="color:#8a7aa0;font-size:14px"></p><button class="btn" id="bNext">下一關</button><button class="btn ghost" id="bAgain">再玩一次</button><button class="btn ghost" id="bMenu2">選關</button></div></div>
+<div id="fail" class="ov hidden"><div class="card"><h2>哎呀……</h2><p>愛心用完了。別灰心，狐狸說：「再試一次吧！」</p><button class="btn" id="bRetry2">再試一次</button><button class="btn ghost" id="bMenu3">選關</button></div></div>
+<div id="ending" class="ov hidden"><div class="card"><h2>井邊的星空</h2><p id="eText"></p><button class="btn" id="bEnd">回到標題</button></div></div>
+
+<script type="module" src="./js/quest/game.js"></script>
+</body>
+</html>
