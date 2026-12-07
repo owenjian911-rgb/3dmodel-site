@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>小王子 · 星之劍與狐狸</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet">
+<style>
+  /* VOICE: warm, playful animated-feature film
+     IDEA: the game is a movie; UI is soft, rounded, glossy like toy plastic & candy
+     PICTURE: the live 3D scene fills the screen
+     COLOUR/TYPE: cream white cards, sunflower gold accent, deep night blue; Noto Sans TC heavy, rounded feel
+     LAYOUT: quests top-left, stars top-right, dialog bottom, prompt above it */
+  :root{
+    --ink:#2b2340; --card:rgba(255,252,246,.94); --gold:#ffc93c; --gold2:#ff9f1c; --green:#3f9a6a; --rose:#e8324e; --night:#141a3c;
+    --shadow:0 10px 30px rgba(20,14,50,.28), 0 2px 6px rgba(20,14,50,.18);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--night);font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;font-weight:500;color:var(--ink);-webkit-user-select:none;user-select:none;touch-action:none}
+  canvas#game{position:fixed;inset:0;width:100%;height:100%;display:block}
+  #vignette{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 60%,rgba(15,8,40,.35) 100%)}
+  #fade{position:fixed;inset:0;z-index:10;pointer-events:none;background:#000;opacity:0;transition:opacity 1.2s ease}
+  .hidden{display:none!important}
+
+  /* HUD */
+  #hud{position:fixed;inset:0;pointer-events:none}
+  #chapter{position:absolute;top:16px;left:50%;transform:translateX(-50%);color:#fff;font-size:15px;font-weight:700;letter-spacing:.12em;text-shadow:0 2px 10px rgba(20,10,50,.6);white-space:nowrap}
+  #quests{position:absolute;top:14px;left:14px;min-width:210px;max-width:min(330px,60vw);background:var(--card);border-radius:20px;padding:12px 16px;font-size:14px;box-shadow:var(--shadow);backdrop-filter:blur(6px)}
+  #quests h3{margin:0 0 8px;font-size:13px;font-weight:900;letter-spacing:.06em;color:#e07b00}
+  #quests .q{margin:5px 0;display:flex;gap:8px;align-items:flex-start;line-height:1.4}
+  #quests .q .box{flex:none;width:18px;height:18px;border-radius:50%;background:#ece6f5;box-shadow:inset 0 2px 3px rgba(40,30,80,.18);display:inline-block;margin-top:1px;position:relative}
+  #quests .q.done{color:#9a93ac}
+  #quests .q.done .box{background:linear-gradient(160deg,#9be86a,#3fb04a);box-shadow:0 2px 4px rgba(40,140,60,.4)}
+  #quests .q.done .box::after{content:"";position:absolute;left:6px;top:3px;width:4px;height:8px;border:solid #fff;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+  #quests:empty{display:none}
+  #stars{position:absolute;top:14px;right:14px;background:var(--card);border-radius:999px;padding:7px 16px 7px 10px;font-size:15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:8px;align-items:center}
+  #stars b{color:#e08a00;font-size:18px;font-weight:900}
+  #topbtns{position:absolute;top:62px;right:14px;display:flex;gap:6px;pointer-events:auto}
+  .iconbtn{width:42px;height:42px;border-radius:50%;border:0;background:var(--card);font-size:17px;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;color:var(--ink);box-shadow:var(--shadow)}
+  #prompt{position:absolute;left:50%;bottom:130px;transform:translateX(-50%);background:var(--card);border-radius:999px;padding:9px 20px 9px 10px;font-size:16px;font-weight:700;box-shadow:var(--shadow);white-space:nowrap;animation:pop .25s ease-out}
+  #prompt kbd{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;border-radius:50%;margin-right:10px;background:linear-gradient(160deg,var(--gold),var(--gold2));color:#fff;font-family:inherit;font-weight:900;box-shadow:0 3px 0 #d07a00;padding:0 6px}
+  #toast{position:absolute;left:50%;top:26%;transform:translateX(-50%);color:#fff;font-size:22px;font-weight:900;letter-spacing:.04em;text-shadow:0 3px 14px rgba(20,10,50,.75),0 1px 0 rgba(0,0,0,.3);opacity:0;transition:opacity .5s;text-align:center;width:max-content;max-width:90vw;line-height:1.5}
+  #arrow{position:absolute;top:74px;left:50%;width:46px;height:46px;margin-left:-23px;transition:opacity .4s}
+  #arrow svg{width:100%;height:100%;filter:drop-shadow(0 4px 6px rgba(20,10,50,.5))}
+  @keyframes pop{from{transform:translateX(-50%) scale(.8);opacity:0}to{transform:translateX(-50%) scale(1);opacity:1}}
+
+  /* dialog */
+  #dialog{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(740px,94vw);background:var(--card);border-radius:26px;padding:22px 26px 20px;box-shadow:var(--shadow);pointer-events:auto;cursor:pointer}
+  #dialog .name{position:absolute;top:-18px;left:24px;background:linear-gradient(160deg,var(--gold),var(--gold2));color:#fff;border-radius:999px;padding:5px 18px;font-weight:900;font-size:15px;letter-spacing:.06em;box-shadow:0 4px 0 #d07a00,0 6px 14px rgba(200,110,0,.35);text-shadow:0 1px 2px rgba(150,70,0,.5)}
+  #dialog .text{font-size:18px;line-height:1.75;min-height:3.5em;white-space:pre-wrap}
+  #dialog .next{position:absolute;right:20px;bottom:10px;font-size:13px;color:#a29bb5;animation:bob 1s infinite}
+  #dialog .opts{display:flex;flex-direction:column;gap:9px;margin-top:10px}
+  #dialog .opts button{font-family:inherit;font-weight:700;font-size:16px;text-align:left;background:#f3eefb;border:0;border-radius:16px;padding:11px 16px;cursor:pointer;color:var(--ink);transition:transform .12s,background .12s}
+  #dialog .opts button:hover,#dialog .opts button.sel{background:linear-gradient(160deg,#ffe28a,var(--gold));transform:translateX(4px)}
+  @keyframes bob{50%{transform:translateY(-3px)}}
+
+  /* narration */
+  #narration{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;pointer-events:none;padding:0 8vw}
+  #narration p{color:#fff;font-size:clamp(18px,2.6vw,28px);font-weight:700;line-height:1.85;text-align:center;text-shadow:0 3px 18px rgba(10,5,40,.9);opacity:0;transition:opacity 1.1s;letter-spacing:.04em;max-width:900px}
+
+  /* title */
+  #title{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding-bottom:8vh;pointer-events:none}
+  #title h1{margin:0;font-size:clamp(52px,10vw,110px);font-weight:900;color:#fff;letter-spacing:.12em;line-height:1.05;text-shadow:0 6px 0 #e08a00,0 10px 30px rgba(255,170,40,.6),0 14px 40px rgba(20,10,50,.5)}
+  #title h2{margin:14px 0 26px;font-size:clamp(17px,2.4vw,23px);font-weight:700;color:#fff3d0;letter-spacing:.4em;text-shadow:0 2px 10px rgba(20,10,50,.6)}
+  #title .btns{display:flex;gap:14px;pointer-events:auto;flex-wrap:wrap;justify-content:center}
+  .bigbtn{font-family:inherit;font-weight:900;font-size:20px;letter-spacing:.12em;padding:14px 36px;border-radius:999px;border:0;background:linear-gradient(160deg,var(--gold),var(--gold2));color:#fff;cursor:pointer;box-shadow:0 6px 0 #c86e00,0 12px 26px rgba(200,110,0,.45);text-shadow:0 2px 3px rgba(150,70,0,.5);transition:transform .15s,box-shadow .15s}
+  .bigbtn:hover{transform:translateY(-3px) scale(1.03)}
+  .bigbtn:active{transform:translateY(4px);box-shadow:0 2px 0 #c86e00,0 6px 14px rgba(200,110,0,.4)}
+  #continueBtn{background:linear-gradient(160deg,#fffaf0,#efe6ff);color:var(--ink);text-shadow:none;box-shadow:0 6px 0 #b8a8d8,0 12px 26px rgba(60,40,120,.35)}
+  #title .help{margin-top:24px;color:#fff;font-size:14px;line-height:1.9;text-align:center;opacity:.9;text-shadow:0 1px 6px rgba(20,10,50,.8)}
+  #title .help kbd{background:rgba(255,255,255,.22);border-radius:6px;padding:1px 6px;font-family:inherit}
+
+  /* end */
+  #ending{position:fixed;inset:0;background:radial-gradient(ellipse at center,rgba(12,10,46,.6),rgba(12,10,46,.2));display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;text-align:center;padding:0 6vw}
+  #ending h1{color:#fff;font-size:clamp(32px,5.5vw,60px);font-weight:900;letter-spacing:.1em;text-shadow:0 5px 0 #e08a00,0 10px 30px rgba(255,170,40,.55)}
+  #ending p{color:#fff6e0;font-size:18px;font-weight:500;line-height:1.9;text-shadow:0 2px 10px rgba(10,5,40,.9)}
+  #ending .bigbtn{pointer-events:auto;margin-top:16px}
+
+  /* touch controls */
+  #touch{position:fixed;inset:0;pointer-events:none}
+  #stick{position:absolute;width:124px;height:124px;border-radius:50%;background:rgba(255,255,255,.18);box-shadow:inset 0 0 0 3px rgba(255,255,255,.5);display:none}
+  #stick i{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;border-radius:50%;background:linear-gradient(160deg,#fff,#e8e0f5);box-shadow:0 4px 10px rgba(20,10,50,.35)}
+  #actbtn{position:absolute;right:26px;bottom:34px;width:84px;height:84px;border-radius:50%;border:0;background:linear-gradient(160deg,var(--gold),var(--gold2));font-family:inherit;font-weight:900;font-size:18px;color:#fff;pointer-events:auto;display:none;box-shadow:0 6px 0 #c86e00,0 10px 20px rgba(200,110,0,.45)}
+  body.touch #actbtn{display:block}
+  body.touch #prompt{bottom:140px}
+  #loading{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 8vw;line-height:1.8;color:#ffe9a8;font-size:20px;font-weight:700;letter-spacing:.12em;background:var(--night)}
+  /* ARPG HUD */
+  #hpPanel{position:absolute;top:14px;left:14px;display:none;gap:10px;align-items:center;background:var(--card);border-radius:24px;padding:8px 16px 8px 8px;box-shadow:var(--shadow)}
+  #hud.combat #hpPanel{display:flex}
+  #hud.combat #quests{top:94px}
+  #lvlBadge{flex:none;width:54px;height:54px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff3b8,var(--gold) 45%,var(--gold2));color:#fff;font-weight:900;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1;box-shadow:0 3px 0 #c86e00,inset 0 -3px 6px rgba(200,100,0,.35);text-shadow:0 1px 2px rgba(150,70,0,.6)}
+  #lvlBadge small{font-size:10px;letter-spacing:.1em}
+  #lvlBadge b{font-size:22px}
+  .bars{width:min(210px,40vw)}
+  .bar{height:15px;border-radius:99px;background:#ebe4f5;overflow:hidden;position:relative;margin:3px 0;box-shadow:inset 0 2px 3px rgba(40,30,80,.18)}
+  .bar i{display:block;height:100%;border-radius:inherit;transition:width .18s ease-out}
+  .bar span{position:absolute;inset:0;font-size:10px;font-weight:900;color:#fff;display:flex;align-items:center;justify-content:center;text-shadow:0 1px 2px rgba(80,0,20,.8);letter-spacing:.05em}
+  #hpFill{background:linear-gradient(180deg,#ff9fb0,#ff4a6a 55%,#d8284a)}
+  #enFill{background:linear-gradient(180deg,#b8ecff,#4ab0ff 55%,#2a7ae0)}
+  #xpBar{height:6px;margin-top:4px}
+  #xpFill{background:linear-gradient(90deg,#ffe07a,#ff9f1c)}
+  #hpPanel.low #hpFill{animation:pulse .6s infinite alternate}
+  @keyframes pulse{to{filter:brightness(1.5)}}
+  #skills{position:absolute;right:16px;bottom:18px;display:none;gap:10px}
+  #hud.combat #skills{display:flex}
+  .sk{position:relative;width:58px;height:58px;border-radius:50%;background:var(--card);box-shadow:var(--shadow);display:flex;align-items:center;justify-content:center;font-size:24px;--cd:0;overflow:hidden}
+  .sk::after{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(rgba(30,20,70,.6) calc(var(--cd)*360deg),transparent 0)}
+  .sk.ready{box-shadow:var(--shadow),0 0 0 3px var(--gold) inset}
+  .sk kbd{position:absolute;bottom:-1px;left:50%;transform:translateX(-50%);font-family:inherit;font-size:10px;font-weight:900;background:var(--ink);color:#fff;border-radius:99px;padding:0 6px;z-index:2;white-space:nowrap}
+  body.touch #skills,#hud.talking #skills{display:none!important}
+  body:has(#hud.talking) #tbtns{opacity:.25}
+  #boss{position:absolute;top:44px;left:50%;transform:translateX(-50%);width:min(560px,64vw);text-align:center}
+  #bossName{color:#fff;font-weight:900;font-size:15px;letter-spacing:.2em;text-shadow:0 2px 8px rgba(40,0,60,.9)}
+  #boss .bar{height:16px;border:2px solid rgba(255,255,255,.85);background:rgba(30,10,50,.55)}
+  #bossFill{background:linear-gradient(180deg,#ff8ad8,#b03ad8 60%,#7a1ab0)}
+  #boss.shield #bossFill{background:linear-gradient(180deg,#d0e0ff,#7a8ab8)}
+  #fx{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+  .dmg{position:absolute;left:0;top:0;font-weight:900;font-size:22px;color:#fff;text-shadow:0 2px 0 #6a3aa8,0 3px 8px rgba(40,10,80,.7);white-space:nowrap}
+  .dmg.crit{color:#ffe27a;font-size:30px;text-shadow:0 2px 0 #c86e00,0 4px 12px rgba(200,90,0,.7)}
+  .dmg.fox{color:#ffb060;font-size:18px;text-shadow:0 2px 0 #a8401a}
+  .dmg.hurt{color:#ff5a7a;font-size:24px;text-shadow:0 2px 0 #6a0a2a}
+  .dmg.bark{color:#ffd36a;font-size:24px;text-shadow:0 2px 0 #a85a10,0 3px 8px rgba(120,60,0,.6)}
+  .dmg.heal{color:#8af08a;text-shadow:0 2px 0 #1a6a2a}
+  .dmg.lvl{color:#ffe27a;font-size:34px;letter-spacing:.1em;text-shadow:0 3px 0 #c86e00,0 6px 18px rgba(255,170,40,.8)}
+  .ebar{position:absolute;left:0;top:0;width:48px;height:7px;border-radius:9px;background:rgba(30,10,50,.6);overflow:hidden;box-shadow:0 0 0 1.5px rgba(255,255,255,.8)}
+  .ebar i{display:block;height:100%;background:linear-gradient(180deg,#ffb0c0,#ff4a6a)}
+  #hitfx{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(255,40,80,0) 55%,rgba(255,40,80,.45) 100%);opacity:0}
+  body.hit #hitfx{animation:hitfx .4s ease-out}
+  @keyframes hitfx{0%{opacity:1}100%{opacity:0}}
+  #tbtns{position:fixed;right:0;bottom:0;width:250px;height:250px;pointer-events:none;display:none}
+  body.touch #tbtns{display:block}
+  #tbtns button{position:absolute;border-radius:50%;border:0;font-family:inherit;font-weight:900;color:#fff;pointer-events:auto;box-shadow:0 5px 0 rgba(0,0,0,.25),0 8px 16px rgba(20,10,50,.35)}
+  #tAtk{right:24px;bottom:28px;width:88px;height:88px;font-size:30px;background:linear-gradient(160deg,#ff8a8a,#e8324e)}
+  #tDash{right:124px;bottom:22px;width:62px;height:62px;font-size:22px;background:linear-gradient(160deg,#b8ecff,#3a9aff)}
+  #tSkill{right:112px;bottom:100px;width:62px;height:62px;font-size:24px;background:linear-gradient(160deg,var(--gold),var(--gold2))}
+  #tBibi{right:190px;bottom:84px;width:58px;height:58px;font-size:24px;background:linear-gradient(160deg,#ffd9a0,#e89a52)}
+  #tFox{right:40px;bottom:130px;width:62px;height:62px;font-size:26px;background:linear-gradient(160deg,#ffb070,#ff7a26)}
+  body.touch #actbtn{right:200px;bottom:170px;width:68px;height:68px;font-size:15px}
+  @media (max-width:640px){ #quests{font-size:12px;min-width:150px;padding:9px 12px} #dialog .text{font-size:16px} #chapter{top:auto;bottom:8px;font-size:12px} }
+
+  /* ---- cinematic, photoreal-friendly theme: dark smoked glass, thin warm-gold accents ---- */
+  :root{--ink:#f2eee6;--card:rgba(14,16,22,.58);--gold:#d9b46a;--gold2:#b98a3e;--shadow:0 8px 28px rgba(0,0,0,.35);--night:#05070c}
+  body{font-weight:400;letter-spacing:.02em}
+  #vignette{background:none}
+  #quests,#stars,.iconbtn,#prompt,#hpPanel,.sk,#dialog{background:var(--card);color:var(--ink);backdrop-filter:blur(10px) saturate(1.1);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.1)}
+  #quests{border-radius:10px}#hpPanel{border-radius:12px}#dialog{border-radius:12px}#prompt{border-radius:8px}
+  #quests .q .box{background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.3)}
+  #quests .q.done .box{background:var(--gold);box-shadow:none}
+  #prompt kbd,#dialog .name,.bigbtn,#lvlBadge,#actbtn{background:linear-gradient(180deg,#e2c27e,#b48638);box-shadow:0 2px 10px rgba(0,0,0,.35);text-shadow:none;color:#1a140c}
+  #prompt kbd{border-radius:6px}
+  #dialog .name{border-radius:6px;letter-spacing:.12em;top:-14px;font-weight:700}
+  #dialog .next{color:rgba(255,255,255,.5)}
+  #dialog .opts button{background:rgba(255,255,255,.08);color:var(--ink);border-radius:8px;border:1px solid rgba(255,255,255,.12)}
+  #dialog .opts button:hover,#dialog .opts button.sel{background:rgba(217,180,106,.35)}
+  .bigbtn{border-radius:8px;font-weight:700;letter-spacing:.3em;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+  .bigbtn:hover{transform:translateY(-1px)}
+  #continueBtn{background:rgba(255,255,255,.12);color:#f2eee6;border:1px solid rgba(255,255,255,.35);box-shadow:none}
+  #lvlBadge{border-radius:10px}
+  .bar{background:rgba(255,255,255,.12);box-shadow:none;border-radius:3px;height:10px}
+  #hpFill{background:linear-gradient(180deg,#e26a6a,#a8323a)}
+  #enFill{background:linear-gradient(180deg,#8ec4ea,#3a78b0)}
+  #xpFill{background:linear-gradient(90deg,#e2c27e,#b48638)}
+  .sk{border-radius:10px}.sk::after{border-radius:10px;background:conic-gradient(rgba(0,0,0,.65) calc(var(--cd)*360deg),transparent 0)}
+  .sk.ready{box-shadow:var(--shadow),0 0 0 1.5px var(--gold) inset}
+  .sk kbd{background:rgba(0,0,0,.7);color:#e2c27e}
+  #boss .bar{border:1px solid rgba(255,255,255,.4);background:rgba(0,0,0,.5);height:12px}
+  #bossFill{background:linear-gradient(180deg,#c24a4a,#7a1a22)}
+  .ebar{border-radius:2px;background:rgba(0,0,0,.55);box-shadow:0 0 0 1px rgba(255,255,255,.35);height:5px}
+  .ebar i{background:#c84a4a}
+  #tbtns button{background:rgba(14,16,22,.55)!important;border:1px solid rgba(255,255,255,.25);box-shadow:0 4px 14px rgba(0,0,0,.35);backdrop-filter:blur(6px)}
+  #loading{color:#e2c27e;font-weight:400;letter-spacing:.3em}
+  #title h1{font-family:"Noto Serif TC","Songti TC","PMingLiU",serif;font-weight:600;letter-spacing:.35em;text-shadow:0 4px 30px rgba(0,0,0,.6)}
+  #title h2,#title .sub{letter-spacing:.5em;font-weight:400}
+</style>
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.min.js" } }
+</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="vignette"></div>
+
+<div id="hud" class="hidden">
+  <div id="chapter"></div>
+  <div id="quests"></div>
+  <div id="stars">⭐ <span>星星</span> <b id="starCount">0</b></div>
+  <div id="topbtns">
+    <button class="iconbtn" id="muteBtn" title="音樂開關">♪</button>
+  </div>
+  <div id="arrow" class="hidden"><svg viewBox="0 0 40 40"><defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe07a"/><stop offset="1" stop-color="#ff9f1c"/></linearGradient></defs><path d="M20 3 L33 30 L20 23 L7 30 Z" fill="url(#ag)" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></svg></div>
+  <div id="prompt" class="hidden"></div>
+  <div id="toast"></div>
+  <div id="hpPanel"><div id="lvlBadge"><small>LV</small><b id="lvl">1</b></div>
+    <div class="bars"><div class="bar"><i id="hpFill"></i><span id="hpTxt"></span></div><div class="bar"><i id="enFill"></i><span>能量</span></div><div class="bar" id="xpBar"><i id="xpFill"></i></div></div></div>
+  <div id="boss" class="hidden"><div id="bossName"></div><div class="bar"><i id="bossFill"></i></div></div>
+  <div id="skills">
+    <div class="sk ready">⚔<kbd>J / 左鍵</kbd></div>
+    <div class="sk" id="cdDash">💨<kbd>空白</kbd></div>
+    <div class="sk" id="cdSkill">✦<kbd>Q</kbd></div>
+    <div class="sk" id="cdFox">🦊<kbd>F</kbd></div>
+    <div class="sk" id="cdBibi">🐶<kbd>R</kbd></div>
+  </div>
+</div>
+<div id="fx"></div>
+<div id="hitfx"></div>
+
+<div id="narration"><p></p></div>
+
+<div id="dialog" class="hidden">
+  <div class="name"></div>
+  <div class="text"></div>
+  <div class="opts"></div>
+  <div class="next">▼ 點擊繼續</div>
+</div>
+
+<div id="title" class="hidden">
+  <h1>小王子</h1>
+  <h2>星之劍與狐狸</h2>
+  <div class="btns">
+    <button class="bigbtn" id="startBtn">開始旅程</button>
+    <button class="bigbtn hidden" id="continueBtn">繼續旅程</button>
+  </div>
+  <div class="help">
+    <kbd>W A S D</kbd> 移動　·　<kbd>J</kbd> / 左鍵 揮劍（連按三段連擊）　·　<kbd>空白</kbd> / <kbd>Shift</kbd> 衝刺閃避<br>
+    <kbd>Q</kbd> 星爆技能（消耗能量）　·　<kbd>F</kbd> 命令狐狸施放狐火　·　<kbd>R</kbd> 比比守護盾　·　<kbd>E</kbd> 互動 / 對話　·　右鍵拖曳 轉視角<br>
+    手機：左側拖曳移動、右側拖曳轉視角、右下按鈕戰鬥
+  </div>
+</div>
+
+<div id="ending" class="hidden">
+  <h1>所有的星星都在笑</h1>
+  <p id="endText"></p>
+  <button class="bigbtn" id="againBtn">再旅行一次</button>
+</div>
+
+<div id="touch"><div id="stick"><i></i></div><button id="actbtn">互動</button></div>
+<div id="tbtns"><button id="tAtk">⚔</button><button id="tDash">💨</button><button id="tSkill">✦</button><button id="tFox">🦊</button><button id="tBibi">🐶</button></div>
+<div id="fade"></div>
+<div id="loading">載入星空中…</div>
+
+<script>
+  // show any startup error on screen instead of leaving a blank page
+  addEventListener('error', e => { const l = document.getElementById('loading'); if (l && !l.classList.contains('hidden')) l.innerHTML = '載入失敗：' + String(e.message || e.error || '').replace(/</g, '&lt;'); });
+  addEventListener('unhandledrejection', e => { const l = document.getElementById('loading'); if (l && !l.classList.contains('hidden')) l.innerHTML = '載入失敗：' + String(e.reason && e.reason.message || e.reason).replace(/</g, '&lt;'); });
+</script>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
