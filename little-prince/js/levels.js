@@ -1,43 +1,12 @@
 // Story chapters. Dialogue lines are short paraphrases inspired by the novel.
 import * as THREE from 'three';
 import * as MD from './models.js';
+import { Walker } from './walker.js';
 
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const sph = MD.sph;
 const P = '小王子';
 function rng(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
-
-// ---------------------------------------------------------------- NPC walking on a sphere
-class Walker {
-  constructor(G, obj, dir) {
-    this.G = G; this.obj = obj; this.up = dir.clone().normalize();
-    this.fwd = V3(0, 1, 0).cross(this.up); if (this.fwd.lengthSq() < 1e-4) this.fwd.set(1, 0, 0); this.fwd.normalize();
-    this.speed = 0; this.pose();
-  }
-  pos() { return this.obj.position.clone(); }
-  face(target, rate, dt) {
-    const v = target.clone().sub(this.pos()); v.addScaledVector(this.up, -v.dot(this.up));
-    if (v.lengthSq() < 1e-6) return; v.normalize(); this.fwd.lerp(v, Math.min(1, rate * dt)).normalize(); this.pose();
-  }
-  move(dt, dir, speed) {
-    const R = this.G.planet.radius;
-    if (dir) { const v = dir.clone(); v.addScaledVector(this.up, -v.dot(this.up)); if (v.lengthSq() > 1e-6) { v.normalize(); if (this.fwd.dot(v) < -0.95) v.add(V3().crossVectors(this.up, this.fwd).multiplyScalar(0.3)).normalize(); this.fwd.lerp(v, 1 - Math.exp(-8 * dt)).normalize(); } }
-    this.speed = speed;
-    if (speed > 0) { const ax = V3().crossVectors(this.up, this.fwd).normalize(), a = speed * dt / R; this.up.applyAxisAngle(ax, a); this.fwd.applyAxisAngle(ax, a); }
-    for (const o of this.G.obstacles) { const d = this.up.angleTo(o.dir), min = o.ang + 0.2 / R; if (d < min && d > 1e-5) this.up.applyAxisAngle(V3().crossVectors(o.dir, this.up).normalize(), min - d); }
-    this.up.normalize(); this.fwd.addScaledVector(this.up, -this.fwd.dot(this.up)).normalize();
-    this.pose();
-  }
-  moveToward(target, dt, speed, stop = 0.5) {
-    const p = this.pos(), d = p.distanceTo(target);
-    if (d < stop) { this.speed = 0; this.face(target, 6, dt); return true; }
-    this.move(dt, target.clone().sub(p), speed); return false;
-  }
-  pose() {
-    this.obj.position.copy(this.up).multiplyScalar(this.G.planet.heightAt(this.up));
-    this.obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(V3().crossVectors(this.up, this.fwd), this.up, this.fwd));
-  }
-}
 
 // ---------------------------------------------------------------- shared: birds arrive, prince departs
 async function depart(G, label = '抓住候鳥，出發旅行！') {
@@ -106,135 +75,132 @@ function grass(G, n, seed, color = 0x7fae5a) {
   }, 0.1);
 }
 
+// ---------------------------------------------------------------- ARPG helpers
+const F = '狐狸';
+// fight a sequence of waves; each wave is { kinds: [[kind, n], ...], at?: () => dir, opts? }
+async function battle(G, id, text, waves) {
+  const C = G.combat; C.enabled = true;
+  const total = waves.reduce((a, w) => a + w.kinds.reduce((b, k) => b + k[1], 0), 0);
+  let killed = 0;
+  G.addQuest({ id, text, total });
+  const hintU = G.onUpdate(() => { const e = C.nearestEnemy(G.princePos()); G.hint = e && e.model.root.position.distanceTo(G.princePos()) > 4 ? e.model.root : null; });
+  for (const w of waves) {
+    if (w.toast) G.toast(w.toast, 3);
+    const list = [];
+    for (const [kind, n] of w.kinds) list.push(...C.wave(kind, n, w.at ? w.at() : null, { dist: w.dist || 3.2, ...(w.opts || {}), onDeath: () => { killed++; G.quest(id, { n: killed }); } }));
+    await G.waitFor(() => list.every(e => !e.alive));
+    await G.wait(0.9);
+    await C.offerUpgrade();
+  }
+  G.updaters.splice(G.updaters.indexOf(hintU), 1); G.hint = null;
+}
+// a boss entrance with a short camera move, then wait until it falls
+async function bossFight(G, kind, dir, line) {
+  const C = G.combat; C.enabled = false;
+  const b = C.spawn(kind, dir); G.audio.sfx('whoosh');
+  const up = dir.clone().normalize(), bp = b.model.root.position;
+  const side = V3().crossVectors(up, G.princePos().sub(bp)).normalize();
+  G.cam.override = { pos: bp.clone().addScaledVector(up, 3.2).add(G.princePos().sub(bp).setLength(5.5)).addScaledVector(side, 1.5), look: bp.clone().addScaledVector(up, 1.2), up, speed: 2.5 };
+  G.toast(`⚠ ${b.def.name} ⚠`, 2.6);
+  await G.wait(2.2);
+  if (line) await G.say(...line);
+  G.cam.override = null; C.enabled = true;
+  G.addQuest({ id: 'boss', text: `擊敗 ${b.def.name}` });
+  await G.waitFor(() => !b.alive);
+  G.quest('boss', { done: true });
+  // the shadow's minions melt away with their master
+  C.enemies.forEach(e => { if (e.alive) C.damage(e, 9999, e.model.root.position, 0, 'skill'); });
+  await G.wait(1.4);
+  await C.offerUpgrade();
+  return b;
+}
+// a glowing star shard to pick up
+async function shard(G, dir) {
+  const C = G.combat; C.enabled = false;
+  const st = MD.makeStar(1.3); G.place(st, dir, 0.9);
+  const glow = MD.glowSprite(0xfff1b0, 3, 0.9); st.add(glow);
+  G.onUpdate((dt, t) => { st.userData.spin.rotation.y += dt * 2; glow.material.opacity = 0.5 + 0.2 * Math.sin(t * 3); });
+  G.addQuest({ id: 'shard', text: '拾起星之碎片' });
+  const mk = G.mark(st, 1.2); G.hint = st;
+  let got = false;
+  const it = G.addInteract({ target: st, radius: 1.4, label: '拾起星之碎片', action: async () => { got = true; } });
+  await G.waitFor(() => got);
+  it.remove(); mk.remove(); G.hint = null; st.removeFromParent();
+  G.shards = (G.shards || 0) + 1; G.addStar(5);
+  G.audio.sfx('laugh'); G.burst(G.princePos().addScaledVector(G.player.up, 1), 0xffe27a, 40, 2.5);
+  G.quest('shard', { done: true, text: `拾起星之碎片（${G.shards}/5）` });
+  G.toast(`✦ 星之碎片 ${G.shards} / 5 ✦\n天上又有一片星空恢復了光芒`, 3.4);
+  G.starLaugh.value = 0.3; await G.wait(2); G.starLaugh.value = 0;
+}
+// walk up to someone and talk
+async function talkTo(G, target, label, radius = 1.5, h = 1.8) {
+  const mk = G.mark(target, h); G.hint = target; let go = false;
+  const it = G.addInteract({ target, radius, label, action: async () => { go = true; } });
+  await G.waitFor(() => go); it.remove(); mk.remove(); G.hint = null;
+}
+
 // ================================================================= Chapter 1: B612
 const B612 = {
   chapter: '第一章 · 小行星 B612', mood: 'home',
-  preview: { radius: 4.5, colors: [0xf2b878, 0xdc8a4c, 0x9ab868] },
+  preview: { radius: 5, colors: [0xffbe78, 0xe8884a, 0x9cc860] },
   build(G) {
     const s = this.s = {};
-    const pl = G.setPlanet({ radius: 4.5, colors: [0xf2b878, 0xdc8a4c, 0x9ab868], amp: 0.05, detail: 28, speed: 2.2 });
-    G.sunDir.set(0.2, 0.9, 0.4).normalize(); G.sunAxis.set(0.3, 0.1, 1).normalize(); G.sunSpeed = Math.PI * 2 / 160;
+    G.setPlanet({ radius: 5, colors: [0xffbe78, 0xe8884a, 0x9cc860], amp: 0.04, detail: 30, speed: 2.5 });
+    G.sunDir.set(0.2, 0.9, 0.4).normalize(); G.sunAxis.set(0.3, 0.1, 1).normalize(); G.sunSpeed = Math.PI * 2 / 240;
     s.volcanoes = [[sph(25, 95), true], [sph(-5, 125), true], [sph(40, 150), false]].map(([d, act], i) => {
       const v = MD.makeVolcano(act, act ? 1.15 : 0.95); G.place(v.root, d, -0.05, i); G.obstacle(d, 0.65); G.onUpdate(dt => v.update(dt)); v.dir = d; return v;
     });
-    s.rose = MD.makeRose(); G.place(s.rose.root, sph(15, -30), -0.02, 0.5); G.obstacle(sph(15, -30), 0.25); G.onUpdate(dt => s.rose.update(dt));
-    s.chair = MD.makeChair(); s.chairDir = sph(-30, -70); G.place(s.chair, s.chairDir, -0.02, 1.2);
-    s.can = MD.makeWateringCan(); G.place(s.can, sph(40, -60), -0.02, 0.3);
-    const avoid = [...s.volcanoes.map(v => ({ d: v.dir, a: 0.3 })), { d: sph(15, -30), a: 0.15 }];
+    s.roseDir = sph(15, -30);
+    s.rose = MD.makeRose(); G.place(s.rose.root, s.roseDir, -0.02, 0.5); G.obstacle(s.roseDir, 0.25); G.onUpdate(dt => s.rose.update(dt));
+    s.chair = MD.makeChair(); G.place(s.chair, sph(-30, -70), -0.02, 1.2);
+    const avoid = [...s.volcanoes.map(v => ({ d: v.dir, a: 0.3 })), { d: s.roseDir, a: 0.15 }];
     scatter(G, 7, 7, avoid, (d, r) => G.place(MD.makeRock(0.6 + r(), 0xa88f72), d, -0.03));
-    grass(G, 40, 3);
-    const bb = MD.makeBaobab(0.5); // a warning: one baobab already grown far away... on a little rock in the sky
+    grass(G, 46, 3, 0x86c058);
+    // far away, a little rock already overrun by a baobab: a warning
+    const bb = MD.makeBaobab(0.5);
     const isle = MD.makePlanet({ radius: 0.9, colors: [0xa89070, 0x8a7a5a], detail: 6 }); isle.mesh.position.set(-9, 6, -12); bb.position.y = 0.85; isle.mesh.add(bb); G.group.add(isle.mesh);
     G.onUpdate(dt => { isle.mesh.rotation.y += dt * 0.1; });
-    G.setPlayer(sph(5, 10), sph(10, -40));
+    G.setPlayer(sph(0, 5), sph(15, -30));
   },
   async run(G) {
-    const s = this.s, p = G.player;
-    await G.say(P, '早安，我的星球！', '每天早上梳洗好自己之後，也要仔細地幫星球梳洗。');
-    G.setQuests([
-      { id: 'baobab', text: '拔掉猴麵包樹的幼苗', total: 6 },
-      { id: 'volcano', text: '清理火山', total: 3 },
-      { id: 'water', text: '拿灑水壺幫玫瑰澆水' },
-      { id: 'dome', text: '為玫瑰罩上玻璃罩' },
+    const s = this.s, C = G.combat;
+    await G.say(P, '早安，我的星球！早安，狐狸！');
+    await G.say(F, '早安。……小王子，你看天上。那道灰色的影子又經過了。');
+    await G.say(P, '星星一顆一顆變灰了……就好像被大家忘記了一樣。');
+    await G.say(F, '被遺忘的東西，會變成怪物。它們已經爬到我們的星球上來了。', '拿起你的星之劍吧。別怕，我會一直在你身邊。');
+    C.showSword = true; C.enabled = true;
+    G.setQuests([]);
+    G.toast('按 J 或滑鼠左鍵揮劍，連按可以三段連擊', 4);
+    await battle(G, 'tut', '擊退爬上星球的毛毛蟲', [{ kinds: [['caterpillar', 3]], dist: 2.6 }]);
+    G.toast('按空白鍵或 Shift 衝刺，可以閃過攻擊', 3.5);
+    await G.say(F, '做得好！可是……牠們在往玫瑰那邊爬！');
+    await G.say('玫瑰', '救命呀！我只有四根刺，對付不了這麼多毛毛蟲！');
+    // protect the rose
+    let roseHp = 100;
+    G.addQuest({ id: 'rose', text: '保護玫瑰（健康 100%）' });
+    const roseTarget = s.rose.root;
+    const attackRose = e => { roseHp = Math.max(0, roseHp - 8); G.quest('rose', { text: `保護玫瑰（健康 ${roseHp}%）` }); G.burst(s.rose.bloom.getWorldPosition(V3()), 0xff7a8a, 5, 0.6); G.audio.sfx('bad'); if (roseHp % 24 === 0) G.toast('玫瑰被咬了！快去幫她！', 1.6); if (roseHp <= 0) { roseHp = 50; G.toast('狐狸用尾巴把毛毛蟲掃開了！', 2); } };
+    const guardRose = list => list.forEach(e => { e.target = roseTarget; e.onReachTarget = attackRose; });
+    const origSpawn = C.spawn;
+    C.spawn = (k, d, o = {}) => { const e = origSpawn(k, d, o); if (k === 'caterpillar') guardRose([e]); return e; };
+    G.toast('按 Q 施放「星爆」，消耗能量攻擊周圍所有敵人；按 F 命令狐狸施放狐火', 4.5);
+    await battle(G, 'wave', '趕走所有的害蟲', [
+      { kinds: [['caterpillar', 4]], at: () => s.roseDir, dist: 3.2 },
+      { kinds: [['caterpillar', 3], ['baobabling', 2]], at: () => s.roseDir, dist: 3.4, toast: '猴麵包樹苗也冒出來了！' },
     ]);
-    G.toast('猴麵包樹的芽要趁小拔掉，否則它會把整顆星球撐裂！', 4);
-
-    // --- baobab sprouts: keep appearing, grow over time
-    let pulled = 0; const sprouts = [];
-    const spawnSprout = () => {
-      const avoid = [...G.obstacles.map(o => ({ d: o.dir, a: o.ang + 0.3 })), { d: s.chairDir, a: 0.3 }, { d: s.can.getWorldPosition(V3()), a: 0.25 }, ...sprouts.map(x => ({ d: x.dir, a: 0.3 })), { d: p.up, a: 0.25 }];
-      const d = scatter(G, 1, Math.floor(Math.random() * 1e6) + 1, avoid, () => { })[0]; if (!d) return;
-      const sp = MD.makeSprout(); sp.dir = d; sp.size = 0.5; sp.tugs = 0; G.place(sp.root, d, -0.03, Math.random() * 6);
-      sp.root.scale.setScalar(0.01); sprouts.push(sp);
-      sp.mark = G.mark(sp.root, 0.8);
-      sp.it = G.addInteract({ target: sp.root, radius: 0.9, label: () => sp.size > 1.3 ? '用力拔起大幼苗！' : '拔起猴麵包樹幼苗', action: async () => {
-        sp.tugs++; p.reach = 1; G.audio.sfx('swish');
-        if (sp.size > 1.3 && sp.tugs < 3) { G.toast(`它長太大了，再用力一點！(${sp.tugs}/3)`, 1.2); sp.root.rotation.z = 0.2 * (sp.tugs % 2 ? 1 : -1); await G.wait(0.25); p.reach = 0; return; }
-        sp.it.remove(); sp.mark.remove(); sprouts.splice(sprouts.indexOf(sp), 1);
-        G.audio.sfx('pop'); G.burst(sp.root.getWorldPosition(V3()), 0x9fd36a, 12, 1.2);
-        let t = 0; const u = G.onUpdate(dt => { t += dt; sp.root.position.addScaledVector(sp.dir, dt * 4); sp.root.rotation.y += dt * 12; if (t > 0.6) { sp.root.visible = false; G.updaters.splice(G.updaters.indexOf(u), 1); } });
-        pulled++; G.quest('baobab', { n: pulled }); await G.wait(0.25); p.reach = 0;
-        if (pulled === 1) G.say(P, '要每天記得拔。它們的芽跟玫瑰的芽很像，一分辨出來就要馬上拔掉。');
-      } });
-    };
-    for (let i = 0; i < 3; i++) spawnSprout();
-    let spawnT = 0;
-    G.onUpdate(dt => {
-      sprouts.forEach(sp => { sp.size = Math.min(1.9, sp.size + dt / 30); const k = sp.root.scale.x; sp.root.scale.setScalar(k + (sp.size - k) * Math.min(1, dt * 3)); });
-      spawnT += dt;
-      if (pulled + sprouts.length < 6 && spawnT > 6) { spawnT = 0; spawnSprout(); }
-    });
-
-    // --- volcanoes
-    let cleaned = 0;
-    s.volcanoes.forEach(v => {
-      const tgt = new THREE.Object3D(); v.root.add(tgt); tgt.position.y = 0.3;
-      const mk = G.mark(v.root, 1.5);
-      const it = G.addInteract({ target: tgt, radius: 1.4, label: v.active ? '清理活火山' : '也清理一下死火山', action: async () => {
-        it.remove(); mk.remove(); p.locked = true; G.facePlayer(v.root, 0);
-        for (let i = 0; i < 3; i++) { p.reach = 1; G.audio.sfx('swish'); await G.wait(0.3); p.reach = 0; await G.wait(0.15); }
-        v.clean(); G.burst(tgt.getWorldPosition(V3()).addScaledVector(v.dir, 0.4), 0xe0d0c0, 10, 1); p.locked = false;
-        cleaned++; G.quest('volcano', { n: cleaned });
-        if (!v.active) G.say(P, '「誰知道會發生什麼事呢？」死火山也得清理。', '火山清理得好，就會溫和地、規律地燃燒，不會爆發。');
-        else if (cleaned === 1) G.toast('清理乾淨的活火山很適合用來熱早餐！', 2.6);
-      } });
-    });
-
-    // --- watering can & rose
-    const canMark = G.mark(s.can, 0.6);
-    const canIt = G.addInteract({ target: s.can, radius: 0.8, label: '拿起灑水壺', action: async () => {
-      canIt.remove(); canMark.remove(); G.audio.sfx('chime');
-      s.can.position.set(0, -0.05, 0.08); s.can.quaternion.identity(); s.can.rotation.y = Math.PI / 2; G.prince.hand.add(s.can);
-      roseMark = G.mark(s.rose.root, 1.1);
-    } });
-    let roseMark = null, roseStage = 0;
-    G.addInteract({ target: s.rose.root, radius: 1.1, enabled: () => roseStage < 3 && !G.busy(),
-      label: () => roseStage === 0 ? (s.can.parent === G.prince.hand ? '幫玫瑰澆水' : '和玫瑰說話') : roseStage === 1 ? '罩上玻璃罩' : '和玫瑰說話',
-      action: async () => {
-        G.facePlayer(s.rose.root, 0);
-        if (roseStage === 0) {
-          if (s.can.parent !== G.prince.hand) { await G.say('玫瑰', '你沒看見我口渴了嗎？去把灑水壺拿來呀。'); return; }
-          p.reach = 1; for (let i = 0; i < 6; i++) { G.burst(s.rose.bloom.getWorldPosition(V3()), 0x8fd0ff, 4, 0.6); await G.wait(0.18); } p.reach = 0;
-          s.can.removeFromParent(); roseMark?.remove(); G.quest('water', { done: true }); roseStage = 1;
-          await G.say('玫瑰', '啊……我才剛醒來呢。真抱歉，我的花瓣還亂糟糟的……');
-          const c = await G.choose(P, '', ['你真美！', '你好像有點驕傲。']);
-          if (c === 0) await G.say('玫瑰', '是吧？而且我是和太陽同時誕生的。');
-          else await G.say('玫瑰', '哼。我有四根刺呢，連老虎都不怕。');
-          await G.say('玫瑰', '晚上請把我放在玻璃罩下。你這裡好冷……風又大。');
-          roseMark = G.mark(s.rose.root, 1.1);
-        } else if (roseStage === 1) {
-          s.rose.dome.visible = true; s.rose.dome.scale.setScalar(0.01); G.audio.sfx('chime');
-          let t = 0; G.onUpdate(dt => { if (t < 1) { t = Math.min(1, t + dt * 2); s.rose.dome.scale.setScalar(t); } });
-          roseMark?.remove(); G.quest('dome', { done: true }); roseStage = 2;
-          await G.say('玫瑰', '……謝謝你。');
-        } else {
-          await G.say('玫瑰', '我得忍受兩三隻毛毛蟲，才能認識蝴蝶。聽說蝴蝶非常美。');
-        }
-      } });
-
-    // --- sunset chair (optional)
-    let sunsets = 0, sitting = false, prevDay = p.up.dot(G.sunDir);
-    G.onUpdate(() => { const d = p.up.dot(G.sunDir); if (prevDay > 0 && d <= 0) { sunsets++; if (sitting) G.toast(`第 ${sunsets} 次日落`, 1.8); } prevDay = d; });
-    G.addInteract({ target: s.chair, radius: 1, label: '坐在椅子上看日落', action: async () => {
-      sitting = true; p.locked = true; G.player.up.copy(s.chairDir).normalize();
-      await G.say(P, '你知道嗎……一個人難過的時候，就會喜歡看日落。');
-      const sp = G.sunSpeed; G.sunSpeed = sp * 30; const dist = G.cam.dist; G.cam.dist = 8;
-      const target = sunsets + 3; await Promise.race([G.waitFor(() => sunsets >= target), G.wait(25)]);
-      G.sunSpeed = sp; G.cam.dist = dist; sitting = false; p.locked = false;
-      G.toast('在這麼小的星球上，只要把椅子挪幾步，就能再看一次日落。', 3.5);
-    } });
-
-    await G.waitFor(() => ['baobab', 'volcano', 'water', 'dome'].every(G.questDone));
-    await G.wait(0.8);
+    C.spawn = origSpawn;
+    G.quest('rose', { done: true, text: `保護玫瑰（健康 ${roseHp}%）` });
+    await G.say('玫瑰', '……謝謝你。你和你的狐狸都很勇敢。', '可是你們聽……地底下有什麼東西在動。');
+    G.audio.setMood('space');
+    const b = await bossFight(G, 'titan', s.volcanoes[2].dir.clone().applyAxisAngle(V3(0, 1, 0), -0.4), [F, '是一棵被遺忘的猴麵包樹！它長得太大了，會把星球撐裂的！', '小心地上發紅的圓圈，那是它要砸下來的地方！']);
+    G.audio.setMood('home');
+    await shard(G, b.w.up.clone());
+    await G.say(F, '星之碎片……灰影從每一顆星球偷走了一片星光。', '如果把五片都找回來，也許就能趕走「遺忘之影」。');
     G.addQuest({ id: 'bye', text: '向玫瑰道別' });
-    roseStage = 3; const mk = G.mark(s.rose.root, 1.1); G.hint = s.rose.root;
-    let bye = false;
-    const it = G.addInteract({ target: s.rose.root, radius: 1.1, label: '向玫瑰道別', action: async () => { bye = true; } });
-    await G.waitFor(() => bye); it.remove(); mk.remove(); G.hint = null;
-    await G.say(P, '再見了。');
-    await G.say('玫瑰', '……', '我以前真傻。請你原諒我。試著快樂起來吧。', '我當然愛你。你一直不知道，那是我的錯。', '把玻璃罩拿開吧，我不需要它了。', '別再磨蹭了。既然決定要走，那就走吧。');
+    await talkTo(G, s.rose.root, '向玫瑰道別', 1.2, 1.1);
+    await G.say('玫瑰', '你要走了嗎？', '……去吧。把星星找回來。我會在這裡等你。', '別再磨蹭了，既然決定要走，那就走吧。');
     G.quest('bye', { done: true });
-    await G.narrate(['「我那時太年輕了，還不懂得怎麼去愛她。」'], 2.2);
+    C.enabled = false;
     await depart(G);
   }
 };
@@ -242,85 +208,49 @@ const B612 = {
 // ================================================================= Chapter 2: the King
 const KING = {
   chapter: '第二章 · 國王的星球', mood: 'king',
-  preview: { radius: 3.2, colors: [0xb48ae4, 0x8a62c8, 0xeacbff], seed: 2 },
+  preview: { radius: 4, colors: [0xc08aff, 0x8a5ae0, 0xffd0ff], seed: 2 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 3.2, colors: [0xb48ae4, 0x8a62c8, 0xeacbff], amp: 0.04, detail: 24, seed: 2, speed: 2 });
+    G.setPlanet({ radius: 4, colors: [0xc08aff, 0x8a5ae0, 0xffd0ff], amp: 0.04, detail: 26, seed: 2, speed: 2.4 });
     G.sunDir.copy(sph(5, 40)).normalize(); G.sunSpeed = 0;
     s.throne = MD.makeThrone(); G.place(s.throne, sph(25, 0), -0.03, Math.PI); G.obstacle(sph(25, 0), 0.6);
     s.king = MD.makeKing(); s.throne.add(s.king.root); s.king.root.position.set(0, 0.18, 0.05); s.king.root.scale.setScalar(1.1);
     G.onUpdate(dt => s.king.update(dt));
-    s.flags = [sph(-30, 120), sph(5, -120), sph(-70, 30)].map((d, i) => { const f = MD.makeFlag(0xe8e0d0); G.place(f.root, d, -0.03, i); f.dir = d; return f; });
-    s.rat = MD.makeRat(); G.group.add(s.rat.root); s.ratW = new Walker(G, s.rat.root, sph(-20, -160));
-    s.rat.root.visible = false;
-    grass(G, 25, 5, 0x9a8ac0);
+    s.flags = [sph(-30, 120), sph(5, -120), sph(-60, 30)].map((d, i) => { const f = MD.makeFlag(0xe8e0d0); G.place(f.root, d, -0.03, i); f.dir = d; return f; });
+    grass(G, 30, 5, 0xa890d0);
     scatter(G, 6, 9, [{ d: sph(25, 0), a: 0.5 }], (d, r) => G.place(MD.makeRock(0.7 + r(), 0x9a90b0), d, -0.03));
     G.setPlayer(sph(-10, 0), sph(25, 0));
   },
   async run(G) {
-    const s = this.s, p = G.player, K = '國王';
+    const s = this.s, C = G.combat, K = '國王';
+    C.showSword = true;
     G.setQuests([{ id: 'meet', text: '拜見國王' }]);
-    let mk = G.mark(s.king.root, 1.8); G.hint = s.king.root;
-    let talk = false; let it = G.addInteract({ target: s.throne, radius: 1.8, label: '拜見國王', action: async () => { talk = true; } });
-    await G.waitFor(() => talk); it.remove(); mk.remove(); G.hint = null;
-    await G.say(K, '啊！來了一個臣民！');
-    await G.say(P, '（他從沒見過我，怎麼認得出我呢？）', '（對國王來說，所有人都是臣民吧。）');
-    await G.say(K, '走近一點，好讓我看清楚你。');
-    await G.narrate(['小王子走了好久的路，忍不住打了個哈欠。'], 1.2);
-    await G.say(K, '在國王面前打哈欠是不合禮儀的！我禁止你打哈欠。');
-    await G.say(P, '我忍不住……我走了好長的路，一直沒睡覺。');
-    await G.say(K, '那麼……我命令你打哈欠！好多年沒看人打哈欠了，這可新鮮。');
-    const c = await G.choose(P, '', ['（打一個大大的哈欠）', '（努力忍住不打哈欠）']);
-    if (c === 0) await G.say(K, '很好！你非常服從命令。');
-    else await G.say(K, '嗯……那我命令你有時打哈欠，有時……嗯嗯……不打。');
-    await G.say(K, '我統治一切。我的星球、別的行星，還有那些星星。', '我的權威必須合情合理。我若命令將軍變成海鳥，他做不到，那是我的錯。');
-    await G.say(K, '現在，我命令你去巡視我的王國！去碰一碰那三面旗子。');
+    await talkTo(G, s.throne, '拜見國王', 1.8);
+    await G.say(K, '啊！來了一個臣民！還帶著一隻狐狸！');
+    await G.say(P, '（對國王來說，所有人都是臣民吧。）');
+    await G.say(K, '我統治一切。我的星球、別的行星，還有那些星星。', '……可是最近，星星都不聽我的命令了。它們一顆一顆變成灰色。');
+    await G.say(K, '更糟的是，那隻老鼠！我每天判牠死刑、每天赦免牠，牠卻被灰影迷住，變成了「鼠王」，還帶來了一整支軍隊！');
+    await G.say(K, '我命令你——呃——我「請求」你，保衛我的王國。');
+    const c = await G.choose(P, '', ['遵命，陛下！', '我不是為了命令，是為了星星。']);
+    await G.say(K, c === 0 ? '很好！你非常服從命令。' : '嗯……這個回答很合情合理。我准了。');
     G.quest('meet', { done: true });
-    G.addQuest({ id: 'flags', text: '巡視王國（碰觸旗子）', total: 3 });
-    let n = 0; const marks = s.flags.map(f => G.mark(f.root, 1.3));
-    s.flags.forEach((f, i) => { f.got = false; });
-    G.onUpdate(() => {
-      s.flags.forEach((f, i) => {
-        if (!f.got && G.distTo(f.root) < 0.8) {
-          f.got = true; f.mat.color.set(0xf2c84b); marks[i].remove(); G.audio.sfx('chime'); G.burst(f.root.getWorldPosition(V3()).addScaledVector(f.dir, 0.8), 0xf2c84b, 10);
-          n++; G.quest('flags', { n }); if (n === 1) G.toast('這個王國……真的好小。', 2);
-        }
-      });
-    });
-    await G.waitFor(() => n >= 3);
+    await battle(G, 'rats', '擊退老鼠衛兵', [
+      { kinds: [['rat', 5]], dist: 3 },
+      { kinds: [['rat', 6]], at: () => s.flags[0].dir, toast: '牠們從旗子那邊衝過來了！' },
+      { kinds: [['rat', 7]], at: () => s.flags[1].dir },
+    ]);
+    await G.say(K, '漂亮！我任命你為王國的將軍！', '……咦？地面在震動——');
+    const b = await bossFight(G, 'ratking', s.flags[2].dir, ['鼠王', '吱吱！這顆星球、這些星星，現在都是我的了！', '我判你們——死刑！而且不准赦免！']);
+    await shard(G, b.w.up.clone());
     G.addQuest({ id: 'report', text: '回報國王' });
-    mk = G.mark(s.king.root, 1.8); G.hint = s.king.root; talk = false;
-    it = G.addInteract({ target: s.throne, radius: 1.8, label: '回報國王', action: async () => { talk = true; } });
-    await G.waitFor(() => talk); it.remove(); mk.remove(); G.hint = null; G.quest('report', { done: true });
-    await G.say(K, '這麼快？……很好，很好。', '我的星球上有一隻老鼠，夜裡我常聽見牠的聲音。去把牠帶來，我要審判牠！');
-    G.addQuest({ id: 'rat', text: '抓住到處亂跑的老鼠' });
-    s.rat.root.visible = true; let caught = false, ratMark = G.mark(s.rat.root, 0.6); G.hint = s.rat.root;
-    G.onUpdate(dt => {
-      if (caught) return;
-      const d = G.distTo(s.rat.root), away = s.rat.root.position.clone().sub(G.princePos());
-      if (d < 2.2) s.ratW.move(dt, away.add(s.ratW.fwd.clone().multiplyScalar(0.6)), 1.75);
-      else { s.ratW.move(dt, s.ratW.fwd.clone().applyAxisAngle(s.ratW.up, Math.sin(G.time) * 0.8), 0.6); }
-    });
-    it = G.addInteract({ target: s.rat.root, radius: 0.75, label: '抓住老鼠', action: async () => {
-      caught = true; it.remove(); ratMark.remove(); G.audio.sfx('pop');
-      s.rat.root.removeFromParent(); s.rat.root.position.set(0, -0.08, 0.05); s.rat.root.quaternion.identity(); G.prince.hand.add(s.rat.root);
-      G.quest('rat', { done: true });
-    } });
-    await G.waitFor(() => caught);
-    G.addQuest({ id: 'judge', text: '把老鼠帶去給國王審判' });
-    mk = G.mark(s.king.root, 1.8); G.hint = s.king.root; talk = false;
-    it = G.addInteract({ target: s.throne, radius: 1.8, label: '把老鼠交給國王', action: async () => { talk = true; } });
-    await G.waitFor(() => talk); it.remove(); mk.remove(); G.hint = null;
-    await G.say(K, '你可以判牠死刑。牠的性命就取決於你的判決。');
-    const j = await G.choose(P, '', ['我不喜歡判死刑。', '請赦免牠吧。']);
-    await G.say(K, j === 0 ? '那就每次判完都赦免牠。要節省著用，因為牠是唯一的一隻。' : '准了！每次都赦免牠。畢竟牠是唯一的一隻。');
-    s.rat.root.removeFromParent(); G.audio.sfx('chime'); G.quest('judge', { done: true });
+    await talkTo(G, s.throne, '回報國王', 1.8);
+    G.quest('report', { done: true });
+    await G.say(K, '鼠王呢？……變回一隻小老鼠，跑掉了？', '很好。那就赦免牠吧。畢竟牠是唯一的一隻。');
     await G.say(K, '審判自己比審判別人難得多。', '如果你能好好審判自己，你就是一位真正的智者。');
-    await G.say(P, '我在哪裡都能審判自己，不必住在這裡。我要走了。');
-    const c2 = await G.choose(P, '', ['陛下，請命令我在一分鐘內離開吧！', '（不說話，準備出發）']);
-    if (c2 === 0) await G.say(K, '……嗯！我命令你離開！');
-    await G.say(K, '我任命你為我的大使！');
-    await G.narrate(['「大人們真奇怪。」小王子在旅途中對自己說。'], 2);
+    await G.say(P, '我要走了，陛下。');
+    await G.say(K, '……嗯！我命令你離開！我任命你為我的大使！');
+    await G.narrate(['「大人們真奇怪。」小王子在旅途中對狐狸說。'], 2);
+    C.enabled = false;
     await depart(G);
   }
 };
@@ -328,58 +258,75 @@ const KING = {
 // ================================================================= Chapter 3: the Lamplighter
 const LAMP = {
   chapter: '第三章 · 點燈人的星球', mood: 'lamp',
-  preview: { radius: 2.4, colors: [0x5ccab8, 0x2fa098, 0xaaf2da], seed: 4 },
+  preview: { radius: 3.6, colors: [0x5cd8c0, 0x2fa8a0, 0xb0ffe0], seed: 4 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 2.4, colors: [0x5ccab8, 0x2fa098, 0xaaf2da], amp: 0.04, detail: 22, seed: 4, speed: 1.8, camDist: 5 });
+    G.setPlanet({ radius: 3.6, colors: [0x5cd8c0, 0x2fa8a0, 0xb0ffe0], amp: 0.04, detail: 24, seed: 4, speed: 2.3 });
     s.lampDir = sph(20, 0);
     G.sunDir.copy(sph(20, 0)).applyAxisAngle(V3(0, 1, 0), -0.4); G.sunAxis.set(0, 1, 0.15).normalize(); G.sunSpeed = 0;
     s.lamp = MD.makeLampPost(); G.place(s.lamp.root, s.lampDir, -0.03); G.obstacle(s.lampDir, 0.25);
-    s.man = MD.makeLamplighter(); G.place(s.man.root, sph(20, 14), -0.02, -1.6);
+    s.man = MD.makeLamplighter(); G.place(s.man.root, sph(20, 12), -0.02, -1.6);
     G.onUpdate(dt => s.man.update(dt));
-    grass(G, 18, 11, 0x6aa890);
-    G.setPlayer(sph(-15, 10), s.lampDir);
+    grass(G, 26, 11, 0x6ac0a0);
+    G.setPlayer(sph(-10, 8), s.lampDir);
   },
   async run(G) {
-    const s = this.s, p = G.player, L = '點燈人';
-    const DAY = 2 * Math.PI / 10;
-    // initially the planet spins and he toggles automatically
-    G.sunSpeed = DAY; let auto = true;
-    const lampDay = () => s.lamp.root.position.clone().normalize().dot(G.sunDir);
-    G.onUpdate(() => { if (!auto) return; const d = lampDay(); if (d < -0.05 && !s.lamp.on) { s.lamp.set(true); } if (d > 0.05 && s.lamp.on) { s.lamp.set(false); } });
+    const s = this.s, C = G.combat, L = '點燈人';
+    C.showSword = true;
     G.setQuests([{ id: 'talk', text: '和點燈人說話' }]);
-    let mk = G.mark(s.man.root, 1.6), talk = false; G.hint = s.man.root;
-    let it = G.addInteract({ target: s.man.root, radius: 1.3, label: '和點燈人說話', action: async () => { talk = true; } });
-    await G.waitFor(() => talk); it.remove(); mk.remove(); G.hint = null;
+    await talkTo(G, s.man.root, '和點燈人說話', 1.3, 1.6);
     G.facePlayer(s.man.root);
-    await G.say(P, '早安。你為什麼剛剛把路燈熄了？');
-    await G.say(L, '這是命令。早安。', '……晚安。', '早安。');
-    await G.say(L, '以前星球轉得很慢，我早上熄燈，晚上點燈，其餘時間可以休息、睡覺。', '可是星球一年比一年轉得快，命令卻沒有改！', '現在它一分鐘轉一圈，我連一秒鐘的休息都沒有。');
-    await G.say(P, '我來幫你吧！');
-    await G.say(L, '真的嗎？天黑的時候點亮路燈，天亮的時候熄滅它。拜託你了。');
+    await G.say(L, '早安。……晚安。……早安。');
+    await G.say(L, '這是命令。星球一分鐘轉一圈，我一刻也不能休息。', '可是灰影來了以後，太陽就再也沒有升起過。');
+    await G.say(L, '黑暗裡住著「夜之幽光」。它們最怕路燈的光。', '燈亮著的時候，站在燈下就會很安全、很溫暖。可是它們一直想把燈吹熄……');
+    await G.say(P, '那我來守護這盞燈！');
     G.quest('talk', { done: true });
-    G.addQuest({ id: 'lamp', text: '天黑點燈、天亮熄燈', total: 6 });
-    auto = false; let n = 0, last = 0;
-    mk = G.mark(s.lamp.root, 2.3);
-    // the lamplighter takes a nap
-    s.man.root.rotateY(Math.PI * 0.6); let zz = 0;
-    G.onUpdate(dt => { zz += dt; if (zz > 3 && n < 6) { zz = 0; G.burst(s.man.head.getWorldPosition(V3()).addScaledVector(s.man.root.position.clone().normalize(), 0.3), 0xbfe0ff, 2, 0.4); } });
-    it = G.addInteract({ target: s.lamp.root, radius: 1.3,
-      label: () => s.lamp.on ? '熄滅路燈' : '點亮路燈',
-      action: async () => {
-        if (G.time - last < 0.4) return; last = G.time;
-        const d = lampDay(), night = d < -0.05, day = d > 0.05;
-        if ((!s.lamp.on && night) || (s.lamp.on && day)) {
-          s.lamp.set(!s.lamp.on); G.audio.sfx('chime'); n++; G.quest('lamp', { n });
-          G.burst(s.lamp.root.getWorldPosition(V3()).addScaledVector(s.lampDir, 1.7), 0xffd27a, 8, 0.8);
-        } else { G.audio.sfx('bad'); G.toast(s.lamp.on ? '現在還是晚上呢，等天亮再熄燈。' : '天還亮著呢，等天黑再點燈。', 1.6); }
-      } });
-    await G.waitFor(() => n >= 6);
-    it.remove(); mk.remove(); G.sunSpeed = DAY * 0.4; auto = true;
-    s.man.root.rotateY(-Math.PI * 0.6);
-    await G.say(L, '呼——謝謝你！我好久好久沒有打盹了。', '我這輩子最喜歡的事情，就是睡覺。');
-    await G.say(P, '（他是我唯一可以當朋友的人，因為他關心的是自己以外的事情。）', '（可是他的星球實在太小了，容不下兩個人……）');
-    await G.say(P, '在這顆星球上，一天可以看一千四百四十次日落呢！');
+    // eternal night
+    let k = 0; G.onUpdate(dt => { if (k < 1) { k = Math.min(1, k + dt / 2); G.dayOverride = THREE.MathUtils.lerp(0.4, -0.6, k); } });
+    s.lamp.set(true);
+    // safe light: heals the prince, wisps that reach it blow it out
+    const lampPos = () => s.lamp.root.getWorldPosition(V3()).addScaledVector(s.lampDir, 0.3);
+    const ringM = new THREE.Mesh(new THREE.RingGeometry(1.5, 1.65, 48), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
+    G.place(ringM, s.lampDir, 0.05); ringM.rotateX(-Math.PI / 2);
+    G.onUpdate((dt, t) => {
+      ringM.visible = s.lamp.on; ringM.material.opacity = 0.35 + 0.15 * Math.sin(t * 3);
+      if (s.lamp.on && G.distTo(lampPos()) < 1.6 && C.enabled && C.hp < C.maxHp) C.hp = Math.min(C.maxHp, C.hp + dt * 7);
+      // wisps shy away from the lit lamp
+      if (s.lamp.on) C.enemies.forEach(e => { if (e.alive && e.kind === 'wisp' && !e.target) { const d = e.model.root.position.distanceTo(lampPos()); if (d < 1.5) e.w.slide(dt, e.model.root.position.clone().sub(lampPos()), 3); } });
+    });
+    const douse = () => { if (!s.lamp.on) return; s.lamp.set(false); G.audio.sfx('bad'); G.toast('路燈被吹熄了！按 E 重新點亮它！', 2.4); };
+    G.addInteract({ target: s.lamp.root, radius: 1.5, enabled: () => !s.lamp.on, label: '點亮路燈', action: async () => {
+      s.lamp.set(true); G.audio.sfx('chime'); G.burst(lampPos().addScaledVector(s.lampDir, 1.4), 0xffd27a, 14, 1.2);
+      C.enemies.forEach(e => { if (e.alive && e.model.root.position.distanceTo(lampPos()) < 3) C.damage(e, 12, lampPos(), 4, 'skill'); });
+    } });
+    let lampMark = null;
+    G.onUpdate(() => { if (!s.lamp.on && !lampMark) lampMark = G.mark(s.lamp.root, 2.3); if (s.lamp.on && lampMark) { lampMark.remove(); lampMark = null; } });
+    // some wisps go for the lamp
+    const origSpawn = C.spawn; let n = 0;
+    C.spawn = (kd, d, o = {}) => { const e = origSpawn(kd, d, o); if (kd === 'wisp' && n++ % 3 === 0) { e.target = s.lamp.root; e.onReachTarget = () => { if (s.lamp.on) douse(); e.target = null; }; } return e; };
+    G.toast('站在路燈的光圈裡可以恢復生命', 3.5);
+    await battle(G, 'wisps', '驅散夜之幽光', [
+      { kinds: [['wisp', 4]], at: () => s.lampDir, dist: 2.6 },
+      { kinds: [['wisp', 6]], at: () => s.lampDir, dist: 3 },
+    ]);
+    await G.say(L, '燈還亮著……謝謝你。可是，最大的那一個要來了。', '它會把燈熄掉，讓自己躲在黑暗裡——燈熄了，它就刀槍不入！');
+    const boss = await (async () => {
+      const p = bossFight(G, 'shade', s.lampDir.clone().negate().add(sph(0, 90)).normalize(), [F, '燈一熄，它就會長出護盾。記得去把燈點亮！']);
+      await G.waitFor(() => C.boss);
+      const b = C.boss; b.onDouse = () => douse();
+      const u = G.onUpdate(() => { b.shield = !s.lamp.on; });
+      const r = await p; G.updaters.splice(G.updaters.indexOf(u), 1); return r;
+    })();
+    C.spawn = origSpawn;
+    s.lamp.set(true);
+    await shard(G, boss.w.up.clone());
+    let k2 = 0; G.onUpdate(dt => { if (k2 < 1) { k2 = Math.min(1, k2 + dt / 3); G.dayOverride = THREE.MathUtils.lerp(-0.6, 0.35, k2); } });
+    G.addQuest({ id: 'bye', text: '和點燈人道別' });
+    await talkTo(G, s.man.root, '和點燈人道別', 1.3, 1.6);
+    G.quest('bye', { done: true });
+    await G.say(L, '太陽……又升起來了！早安！', '呼——我終於可以打個盹了。我這輩子最喜歡的事情，就是睡覺。');
+    await G.say(P, '（他是我唯一可以當朋友的人，因為他關心的是自己以外的事情。）');
+    C.enabled = false;
     await depart(G);
   }
 };
@@ -387,66 +334,50 @@ const LAMP = {
 // ================================================================= Chapter 4: the Businessman
 const BIZ = {
   chapter: '第四章 · 商人的星球', mood: 'biz',
-  preview: { radius: 3.4, colors: [0x8aa2cc, 0x5c74a4, 0xcad6ee], seed: 6 },
+  preview: { radius: 4.2, colors: [0x8ab0e8, 0x5a7ac0, 0xd8e4ff], seed: 6 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 3.4, colors: [0x8aa2cc, 0x5c74a4, 0xcad6ee], amp: 0.05, detail: 24, seed: 6, speed: 2.2 });
-    G.sunDir.copy(sph(30, 20)); G.sunAxis.set(0.2, 1, 0).normalize(); G.sunSpeed = Math.PI * 2 / 90;
+    G.setPlanet({ radius: 4.2, colors: [0x8ab0e8, 0x5a7ac0, 0xd8e4ff], amp: 0.05, detail: 26, seed: 6, speed: 2.5 });
+    G.sunDir.copy(sph(30, 20)); G.sunAxis.set(0.2, 1, 0).normalize(); G.sunSpeed = Math.PI * 2 / 120;
     s.desk = MD.makeDesk(); G.place(s.desk, sph(20, 0), -0.03, Math.PI); G.obstacle(sph(20, 0), 0.6);
-    s.man = MD.makeBusinessman(); G.place(s.man.root, sph(28, 0), -0.03, Math.PI);
+    s.man = MD.makeBusinessman(); G.place(s.man.root, sph(26, 0), -0.03, Math.PI);
     G.onUpdate(dt => s.man.update(dt));
     scatter(G, 8, 13, [{ d: sph(24, 0), a: 0.5 }], (d, r) => G.place(MD.makeRock(0.6 + r(), 0x8a90a0), d, -0.03));
+    // heaps of gold coins
+    scatter(G, 10, 17, [{ d: sph(24, 0), a: 0.4 }], (d, r) => { const g = new THREE.Group(); for (let i = 0; i < 5; i++) { const c = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.02, 16), MD.mat(0xffc93c, 'metal')); c.position.set((r() - 0.5) * 0.2, i * 0.02, (r() - 0.5) * 0.2); g.add(c); } G.place(g, d, -0.01); });
     G.setPlayer(sph(-10, 0), sph(20, 0));
   },
   async run(G) {
-    const s = this.s, p = G.player, B = '商人';
+    const s = this.s, C = G.combat, B = '商人';
+    C.showSword = true;
     G.setQuests([{ id: 'talk', text: '和忙碌的商人說話' }]);
-    let mk = G.mark(s.man.root, 1.8), talk = false; G.hint = s.man.root;
-    let it = G.addInteract({ target: s.desk, radius: 1.5, label: '和商人說話', action: async () => { talk = true; } });
-    await G.waitFor(() => talk); it.remove(); mk.remove(); G.hint = null;
-    await G.say(B, '三加二等於五。五加七等於十二。十二加三等於十五……', '……總共是五億零一百六十二萬兩千七百三十一。');
+    await talkTo(G, s.desk, '和商人說話', 1.5);
+    await G.say(B, '三加二等於五。五加七等於十二……五億零一百六十二萬兩千七百三十一。');
     await G.say(P, '五億什麼？');
-    await G.say(B, '那些小小的、金色的、讓懶人胡思亂想的東西。', '星星！我是個正經人，我沒有時間胡思亂想。');
-    await G.say(P, '你要星星做什麼？');
-    await G.say(B, '我擁有它們。因為我是第一個想到要擁有它們的人。', '對了——剛才又有幾顆星星掉到我的星球上。去幫我撿回來，我得記在帳上。');
+    await G.say(B, '星星！我擁有它們，因為我是第一個想到要擁有它們的人。', '可是……我算得太認真了，數字從帳本裡爬出來，變成了怪物！');
+    await G.say(B, '它們搶走了我的星星！快幫我把它們打回帳本裡！');
     G.quest('talk', { done: true });
-    G.addQuest({ id: 'fallen', text: '撿起掉落的星星', total: 7 });
-    let got = 0; const fallen = [];
-    const drop = () => {
-      const d = V3().randomDirection(); if (d.angleTo(sph(24, 0)) < 0.4) return;
-      const st = MD.makeStar(0.8); G.group.add(st);
-      const h = G.planet.heightAt(d) + 0.4; const from = d.clone().multiplyScalar(h + 9).add(V3().randomDirection().multiplyScalar(3));
-      fallen.push({ st, d, t: 0, from, to: d.clone().multiplyScalar(h), landed: false, life: 16 });
-    };
-    let dt0 = 0;
-    G.onUpdate((dt, time) => {
-      dt0 += dt; if (got < 7 && dt0 > 2 && fallen.length < 4) { dt0 = 0; drop(); }
-      for (let i = fallen.length - 1; i >= 0; i--) {
-        const f = fallen[i];
-        if (!f.landed) { f.t += dt * 0.9; f.st.position.lerpVectors(f.from, f.to, Math.min(1, f.t)); if (f.t >= 1) { f.landed = true; G.audio.sfx('blip'); G.burst(f.to, 0xffe27a, 6, 0.8); } if (Math.random() < 0.6) G.burst(f.st.position, 0xffd890, 1, 0.1); }
-        else { f.life -= dt; f.st.position.copy(f.to).addScaledVector(f.d, Math.sin(time * 3 + i) * 0.08); }
-        f.st.userData.spin.rotation.y += dt * 3;
-        if (f.landed && G.distTo(f.st) < 0.8) { G.group.remove(f.st); fallen.splice(i, 1); got++; G.addStar(); G.audio.sfx('star'); G.burst(f.to, 0xffe27a, 10); G.quest('fallen', { n: got }); }
-        else if (f.life < 0) { G.burst(f.st.position, 0xffe27a, 6); G.group.remove(f.st); fallen.splice(i, 1); }
-      }
-      if (fallen.length) { let best = null, bd = 1e9; fallen.forEach(f => { if (f.landed) { const d = G.distTo(f.st); if (d < bd) { bd = d; best = f.st; } } }); G.hint = got < 7 ? best : G.hint; }
-    });
-    await G.waitFor(() => got >= 7);
-    fallen.forEach(f => G.group.remove(f.st)); fallen.length = 0;
+    await battle(G, 'gold', '擊退金幣魔像與數字蝙蝠', [
+      { kinds: [['coin', 3], ['bat', 2]], dist: 3 },
+      { kinds: [['bat', 5]], toast: '數字蝙蝠會射出光彈——揮劍可以把光彈打掉！' },
+      { kinds: [['coin', 4], ['bat', 3]] },
+    ]);
+    await G.say(B, '哎呀……帳本自己動起來了！', '它說我欠它一顆星星的利息！');
+    const b = await bossFight(G, 'ledger', sph(-35, 160), ['帳簿巨像', '五億零一百六十二萬兩千七百三十一……再加上你！']);
+    await shard(G, b.w.up.clone());
     G.addQuest({ id: 'back', text: '回到商人身邊' });
-    mk = G.mark(s.man.root, 1.8); G.hint = s.man.root; talk = false;
-    it = G.addInteract({ target: s.desk, radius: 1.5, label: '和商人說話', action: async () => { talk = true; } });
-    await G.waitFor(() => talk); it.remove(); mk.remove(); G.hint = null; G.quest('back', { done: true });
-    const c = await G.choose(P, '這些星星該怎麼辦呢？', ['把星星交給商人', '把星星放回天空']);
-    if (c === 0) await G.say(B, '很好！我把數字寫在一張小紙條上，鎖進抽屜裡。這就夠了。');
+    await talkTo(G, s.desk, '和商人說話', 1.5);
+    G.quest('back', { done: true });
+    const c = await G.choose(P, '怪物掉下來的星星，該怎麼辦呢？', ['把星星交給商人', '把星星放回天空']);
+    if (c === 0) await G.say(B, '很好！我把數字寫在小紙條上，鎖進抽屜裡。這就夠了。');
     else {
-      for (let i = 0; i < 7; i++) { const st = MD.makeStar(0.7); st.position.copy(G.princePos()).addScaledVector(p.up, 1); G.group.add(st); const v = p.up.clone().multiplyScalar(3).add(V3().randomDirection()); G.onUpdate(dt => { st.position.addScaledVector(v, dt); st.userData.spin.rotation.y += dt * 4; }); }
+      for (let i = 0; i < 7; i++) { const st = MD.makeStar(0.7); st.position.copy(G.princePos()).addScaledVector(G.player.up, 1); G.group.add(st); const v = G.player.up.clone().multiplyScalar(3).add(V3().randomDirection()); G.onUpdate(dt => { st.position.addScaledVector(v, dt); st.userData.spin.rotation.y += dt * 4; }); }
       G.audio.sfx('laugh');
-      await G.say(B, '喂！那是我的星星！五億零一百六十二萬兩千七百……呃，我得重算了。');
+      await G.say(B, '喂！那是我的星星！……呃，我得重算了。');
     }
     await G.say(P, '我擁有一朵花，我每天幫她澆水。我擁有三座火山，每個星期都清理它們。', '我擁有它們，對它們是有用的。可是你對星星一點用處也沒有。');
     await G.say(B, '……');
-    await G.narrate(['「大人們真的非常非常奇怪。」'], 1.6);
+    C.enabled = false;
     await depart(G);
   }
 };
@@ -454,202 +385,117 @@ const BIZ = {
 // ================================================================= Chapter 5: Earth
 const EARTH = {
   chapter: '第五章 · 地球的沙漠', mood: 'earth',
-  preview: { radius: 9, colors: [0xf8c272, 0xe29a50, 0xffe2aa], seed: 8 },
+  preview: { radius: 9, colors: [0xffc872, 0xf09a50, 0xffe6aa], seed: 8 },
   build(G) {
     const s = this.s = {};
     const R = 14;
-    G.setPlanet({ radius: R, colors: [0xf8c272, 0xe29a50, 0xffe2aa], amp: 0.025, freq: 2.4, detail: 56, seed: 8, speed: 3.4, camDist: 6, stripes: 60 });
-    G.dayOverride = 0.55;
-    s.spots = { start: sph(0, 0), plane: sph(9, 14), snake: sph(-5, -9), tree: sph(-14, 48), garden: sph(24, 95), well: sph(-28, -55) };
+    G.setPlanet({ radius: R, colors: [0xffc872, 0xf09a50, 0xffe6aa], amp: 0.025, freq: 2.4, detail: 56, seed: 8, speed: 3.6, camDist: 6.5, stripes: 60 });
+    G.dayOverride = 0.5;
+    s.spots = { start: sph(0, 0), plane: sph(9, 14), snake: sph(-5, -9), garden: sph(24, 95), well: sph(-28, -55), arena: sph(14, 50) };
     const pl = MD.makePlane(); s.plane = pl; G.place(pl.root, s.spots.plane, -0.05, 2.2); G.obstacle(s.spots.plane, 1.1);
     s.pilot = MD.makePilot(); G.place(s.pilot.root, sph(7.5, 10.5), -0.02, -2.4); G.onUpdate(dt => s.pilot.update(dt));
     s.snake = MD.makeSnake(); G.place(s.snake.root, s.spots.snake, -0.02, 1);
-    s.tree = MD.makeAppleTree(); G.place(s.tree, s.spots.tree, -0.05); G.obstacle(s.spots.tree, 0.3);
-    s.fox = MD.makeFox(); G.group.add(s.fox.root); s.foxW = new Walker(G, s.fox.root, sph(-12.5, 49.5));
     s.well = MD.makeWell(); G.place(s.well.root, s.spots.well, -0.05); G.obstacle(s.spots.well, 0.6);
     // rose garden: instanced
     const N = 160, gc = s.spots.garden, r = rng(21);
-    const bloom = new THREE.InstancedMesh(new THREE.SphereGeometry(0.09, 8, 6), MD.toon(0xd9485b), N);
-    const stem = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.015, 0.02, 0.45, 5), MD.toon(0x3f7a40), N);
-    const leaf = new THREE.InstancedMesh(new THREE.SphereGeometry(0.06, 6, 4), MD.toon(0x4f9a4a), N);
+    const bloom = new THREE.InstancedMesh(new THREE.SphereGeometry(0.09, 8, 6), MD.toon(0xe8405b), N);
+    const stem = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.015, 0.02, 0.45, 5), MD.toon(0x3f8a40), N);
+    const leaf = new THREE.InstancedMesh(new THREE.SphereGeometry(0.06, 6, 4), MD.toon(0x4faa4a), N);
     const o = new THREE.Object3D(), tmpC = new THREE.Color();
     for (let i = 0; i < N; i++) {
       const a = r() * Math.PI * 2, rad = Math.sqrt(r()) * 2.6, d = gc.clone().applyAxisAngle(V3(0, 1, 0), Math.cos(a) * rad / R).applyAxisAngle(V3(1, 0, 0), Math.sin(a) * rad / R);
       MD.placeOn(G.planet, o, d, -0.02, r() * 6); const sc = 0.8 + r() * 0.5;
       o.scale.setScalar(sc); o.translateY(0.22 * sc); o.updateMatrix(); stem.setMatrixAt(i, o.matrix);
       o.translateY(0.25 * sc); o.scale.set(sc, sc * 1.1, sc); o.updateMatrix(); bloom.setMatrixAt(i, o.matrix);
-      bloom.setColorAt(i, tmpC.setHex([0xd9485b, 0xe0566a, 0xc93c50, 0xe86a7a][i % 4]));
+      bloom.setColorAt(i, tmpC.setHex([0xe8405b, 0xf0566a, 0xd83c50, 0xff6a8a][i % 4]));
       o.translateY(-0.3 * sc); o.translateX(0.05); o.scale.set(sc * 1.4, sc * 0.3, sc * 0.7); o.updateMatrix(); leaf.setMatrixAt(i, o.matrix);
     }
     [bloom, stem, leaf].forEach(m => { m.castShadow = true; G.group.add(m); });
-    const avoid = Object.values(s.spots).map(d => ({ d, a: 0.18 })).concat([{ d: gc, a: 0.26 }]);
+    const avoid = Object.values(s.spots).map(d => ({ d, a: 0.18 })).concat([{ d: gc, a: 0.26 }, { d: s.spots.arena, a: 0.3 }]);
     scatter(G, 22, 31, avoid, (d, rr) => { G.place(MD.makeCactus(), d, -0.03, rr() * 6); G.obstacle(d, 0.18); });
-    scatter(G, 30, 37, avoid, (d, rr) => G.place(MD.makeRock(0.8 + rr() * 1.5, 0xc0a07a), d, -0.04));
+    scatter(G, 30, 37, avoid, (d, rr) => G.place(MD.makeRock(0.8 + rr() * 1.5, 0xc8a07a), d, -0.04));
     // keep the sun above the player's local horizon
     const tangentRef = V3(0.4, 0.3, 1).normalize();
     G.onUpdate(() => { const up = G.player.up; const t = tangentRef.clone().addScaledVector(up, -tangentRef.dot(up)).normalize(); G.sunDir.copy(up).multiplyScalar(0.62).addScaledVector(t, 0.78).normalize(); });
     G.setPlayer(s.spots.start, s.spots.plane);
   },
   async run(G) {
-    const s = this.s, p = G.player, F = '狐狸';
-    let foxMode = 'sit', foxState = { D: 6, stage: 0, trust: 0 };
-    G.onUpdate(dt => s.fox.update(dt, Math.min(1, s.foxW.speed / 2), (foxMode === 'sit' || foxMode === 'tame') && s.foxW.speed < 0.1));
-    await G.narrate(['小王子又經過了愛慕虛榮的人、酒鬼和地理學家的星球。', '地理學家說：「去拜訪地球吧，它的名聲很好。」', '於是，第七顆星球，就是地球。'], 2);
-    G.setQuests([
-      { id: 'pilot', text: '拜訪墜落沙漠的飛行員' },
-      { id: 'fox', text: '和蘋果樹下的狐狸說話' },
-      { id: 'garden', text: '拜訪玫瑰花園' },
-    ]);
+    const s = this.s, C = G.combat;
+    C.showSword = true;
+    await G.narrate(['小王子和狐狸又經過了好幾顆星球。', '地理學家說：「去拜訪地球吧。灰影就是從那裡開始的。」', '於是，第七顆星球，就是地球。'], 2);
+    await G.say(F, '好大的沙漠……我好像在哪裡聞過這種風的味道。');
+    G.setQuests([{ id: 'pilot', text: '拜訪墜落沙漠的飛行員' }]);
     // snake (optional)
     let snakeTalked = false;
-    G.addInteract({ target: s.snake.root, radius: 1.1, label: '和蛇說話', action: async () => {
+    G.addInteract({ target: s.snake.root, radius: 1.1, enabled: () => !C.alive(), label: '和蛇說話', action: async () => {
       if (!snakeTalked) {
         snakeTalked = true;
         await G.say(P, '晚安。這是什麼星球？'); await G.say('蛇', '這是地球，這裡是非洲。');
-        await G.say(P, '在沙漠裡好孤單啊……'); await G.say('蛇', '在人群裡，一樣孤單。');
-        await G.say(P, '你好奇怪，細得像一根手指頭。'); await G.say('蛇', '可是我比國王的手指還要有力量。', '有一天你若太想念你的星球，我可以幫你……我能解開一切謎題。');
+        await G.say(P, '在沙漠裡好孤單啊……'); await G.say('蛇', '在人群裡，一樣孤單。', '那道灰影？它是所有被遺忘的東西聚成的。它就睡在那口井的旁邊。');
       } else await G.say('蛇', '……我能解開一切謎題。');
     } });
-    // pilot
-    let mk1 = G.mark(s.pilot.root, 1.8); G.hint = s.pilot.root;
-    G.addInteract({ target: s.pilot.root, radius: 1.5, enabled: () => !G.questDone('pilot'), label: '和飛行員說話', action: async () => {
-      mk1.remove(); G.facePlayer(s.pilot.root);
-      await G.say(P, '請你……幫我畫一隻綿羊！'); await G.say('飛行員', '什麼？');
-      await G.say(P, '幫我畫一隻綿羊。');
-      await G.say('飛行員', '（畫了一隻綿羊）'); await G.say(P, '不要，這隻病得很重。再畫一隻。');
-      await G.say('飛行員', '（又畫了一隻）'); await G.say(P, '你看……這不是綿羊，是公羊。牠有角。');
-      await G.say('飛行員', '（又畫了一隻）'); await G.say(P, '這隻太老了。我想要一隻可以活很久的綿羊。');
-      await G.say('飛行員', '（不耐煩地隨手畫了一個箱子）', '這是箱子。你要的綿羊就在裡面。');
-      await G.say(P, '這正是我想要的！你覺得這隻羊需要很多草嗎？', '……看！牠睡著了。');
-      const box = MD.makeBox(); G.place(box, sph(6.5, 12), -0.02, 0.4); G.audio.sfx('done');
-      await G.say('飛行員', '我的飛機引擎壞了，水只夠喝八天……', '你去走走吧。聽說蘋果樹下住著一隻狐狸。');
-      G.quest('pilot', { done: true }); G.hint = s.tree; foxMark = foxMark || G.mark(s.fox.root, 1.2);
-    } });
+    await talkTo(G, s.pilot.root, '和飛行員說話', 1.5);
+    G.facePlayer(s.pilot.root);
+    await G.say(P, '請你……幫我畫一隻綿羊！'); await G.say('飛行員', '什麼？……好吧。');
+    await G.say('飛行員', '（不耐煩地隨手畫了一個箱子）', '這是箱子。你要的綿羊就在裡面。');
+    await G.say(P, '這正是我想要的！……看！牠睡著了。');
+    const box = MD.makeBox(); G.place(box, sph(6.5, 12), -0.02, 0.4); G.audio.sfx('done');
+    await G.say('飛行員', '我的飛機引擎壞了，水只夠喝八天……', '而且沙漠裡到處是沙子做成的怪物。拜託你，幫我把它們趕走好嗎？');
+    G.quest('pilot', { done: true });
+    await battle(G, 'sand', '保護飛行員的營地', [
+      { kinds: [['wraith', 4]], dist: 3.5 },
+      { kinds: [['crawler', 3], ['wraith', 2]], dist: 3.8, toast: '仙人掌爬蟲會噴出尖刺，用衝刺閃開！' },
+      { kinds: [['wraith', 4], ['crawler', 3]], dist: 4 },
+    ]);
+    await G.say('飛行員', '謝謝你，小傢伙。你去走走吧，往東邊有一座玫瑰花園。');
     // garden visit
-    G.onUpdate(() => { if (!G.questDone('garden') && !G.busy() && !p.locked && G.distTo(s.spots.garden.clone().multiplyScalar(14)) < 3.2) gardenVisit(); });
-    let inGarden = false;
-    const gardenVisit = async () => {
-      if (inGarden) return; inGarden = true; p.locked = true;
-      await G.say(P, '你們好。'); await G.say('玫瑰們', '你好。');
-      await G.say(P, '你們是誰？'); await G.say('玫瑰們', '我們是玫瑰。');
-      await G.narrate(['他的玫瑰曾說，她是全宇宙獨一無二的花。', '可是這裡，光是一座花園，就有五千朵一模一樣的花。'], 1.6);
-      await G.say(P, '我以為我很富有，擁有一朵獨一無二的花。其實，那只是一朵普通的玫瑰……');
-      G.quest('garden', { done: true }); p.locked = false;
-      if (foxMode === 'follow') G.toast('回去找狐狸吧。', 2.5);
-    };
-    // fox: first talk -> taming
-    let foxMark = null;
-    G.addInteract({ target: s.fox.root, radius: 1.6, enabled: () => foxMode === 'sit', label: '和狐狸說話', action: async () => {
-      foxMark?.remove(); foxMark = null; G.facePlayer(s.fox.root);
-      s.foxW.face(G.princePos(), 10, 1);
-      await G.say(F, '早安。'); await G.say(P, '你是誰？你好漂亮。'); await G.say(F, '我是一隻狐狸。');
-      await G.say(P, '來和我玩吧。我好難過……'); await G.say(F, '我不能和你玩。我還沒有被馴服。');
-      await G.say(P, '「馴服」是什麼意思？');
-      await G.say(F, '意思是「建立關係」。', '對我來說，你只是一個小男孩，跟成千上萬個小男孩一樣。我不需要你，你也不需要我。', '但是如果你馴服了我，我們就會彼此需要。你對我來說會是世界上唯一的。');
-      await G.say(F, '要非常有耐心。一開始，你坐得離我遠一點，在草地上。', '我會用眼角偷偷看你，你什麼都不要說。語言是誤會的根源。', '每天，你都可以坐得靠近我一點點……');
-      G.quest('fox', { done: true, text: '和狐狸說話' });
-      G.addQuest({ id: 'tame', text: '馴服狐狸：在光圈裡靜靜待著（第 1 天）' });
-      G.toast('走進金色光圈，然後停下來，靜靜地等待。', 4);
-      foxMode = 'tame'; startTaming();
-    } });
-    foxMark = null;
-    // taming ring
-    const ring = new THREE.Mesh(new THREE.RingGeometry(1, 1.15, 48), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false }));
-    ring.visible = false; G.group.add(ring);
-    const Ds = [6, 4.2, 2.6]; let flee = 0, heartT = 0;
-    const startTaming = () => {
-      foxState = { D: Ds[0], stage: 0, trust: 0 };
-      G.hint = s.fox.root;
-    };
-    G.onUpdate(dt => {
-      if (foxMode !== 'tame') { ring.visible = false; return; }
-      const D = foxState.D, inner = D - 0.5, outer = D + 1.4;
-      ring.visible = true; ring.position.copy(s.fox.root.position).addScaledVector(s.foxW.up, 0.05);
-      ring.quaternion.setFromUnitVectors(V3(0, 0, 1), s.foxW.up);
-      const sc = (inner + outer) / 2 / 1.075; ring.scale.set(sc, sc, 1); ring.material.opacity = 0.35 + 0.25 * Math.sin(G.time * 3);
-      const d = G.distTo(s.fox.root);
-      if (flee > 0) { flee -= dt; s.foxW.move(dt, s.fox.root.position.clone().sub(G.princePos()), 3.2); return; }
-      s.foxW.speed = 0; s.foxW.face(G.princePos(), 2, dt);
-      if (d < inner && !G.busy()) {
-        flee = 1.2; foxState.trust = Math.max(0, foxState.trust - 0.35); G.audio.sfx('bad');
-        G.toast('狐狸被嚇跑了……太心急了，要有耐心。', 2.2);
-      } else if (d <= outer && p.speed < 0.15 && !G.busy()) {
-        foxState.trust += dt / 5.5; heartT += dt;
-        if (heartT > 0.7) { heartT = 0; G.burst(s.fox.head.getWorldPosition(V3()).addScaledVector(s.foxW.up, 0.3), 0xff9aa8, 2, 0.4); }
-        G.quest('tame', { text: `馴服狐狸：靜靜待著（第 ${foxState.stage + 1} 天 · ${Math.floor(Math.min(1, foxState.trust) * 100)}%）` });
-        if (foxState.trust >= 1) nextDay();
-      }
-    });
-    let changingDay = false;
-    const nextDay = async () => {
-      if (changingDay) return; changingDay = true; G.audio.sfx('chime');
-      foxState.stage++; foxState.trust = 0;
-      if (foxState.stage >= Ds.length) { foxMode = 'tamed'; changingDay = false; tamed(); return; }
-      p.locked = true;
-      await G.fade(0.85, '#1a1030', 700);
-      G.toast(['第二天，同一個時間……', '第三天，同一個時間……'][foxState.stage - 1], 2.6);
-      await G.wait(0.9); foxState.D = Ds[foxState.stage];
-      await G.fade(0, '#1a1030', 700); p.locked = false; changingDay = false;
-      if (foxState.stage === 1) await G.say(F, '最好在同一個時間來。如果你下午四點來，從三點起我就會開始感到幸福。');
-      G.quest('tame', { text: `馴服狐狸：靠近一點，靜靜待著（第 ${foxState.stage + 1} 天）` });
-    };
-    const tamed = async () => {
-      G.quest('tame', { done: true, text: '馴服狐狸' }); G.audio.sfx('done');
-      G.burst(s.fox.head.getWorldPosition(V3()), 0xff9aa8, 20, 1.2);
-      await G.say(F, '……你看到那邊的麥田了嗎？我不吃麵包，麥子對我一點用處也沒有。', '可是你有金色的頭髮。一旦你馴服了我，金黃的麥子就會讓我想起你。', '我會喜歡聽風吹過麥田的聲音……');
-      await G.say(F, '去看看那些玫瑰吧。你會明白，你的玫瑰是世界上獨一無二的。然後回來跟我道別，我送你一個秘密。');
-      foxMode = 'follow'; G.hint = G.questDone('garden') ? s.fox.root : null;
-      if (!G.questDone('garden')) gardenHint = G.mark(gardenAnchor, 1.5);
-      G.addQuest({ id: 'secret', text: '回到狐狸身邊聽秘密' });
-    };
+    G.addQuest({ id: 'garden', text: '拜訪玫瑰花園' });
     const gardenAnchor = new THREE.Object3D(); G.place(gardenAnchor, s.spots.garden, 0.5);
-    let gardenHint = null;
-    // follow behaviour
-    G.onUpdate(dt => {
-      if (foxMode === 'follow' || foxMode === 'well') {
-        const target = G.princePos().addScaledVector(V3().crossVectors(p.up, p.fwd), -0.9).addScaledVector(p.fwd, -0.6);
-        const d = s.fox.root.position.distanceTo(target);
-        if (d > 0.5) s.foxW.moveToward(target, dt, Math.min(4.2, d * 2.2), 0.4); else { s.foxW.speed = 0; s.foxW.face(G.princePos(), 3, dt); }
-      }
-      if (G.questDone('garden') && gardenHint) { gardenHint.remove(); gardenHint = null; }
-    });
-    // secret
-    let secret = false, secretMark = null;
-    G.onUpdate(() => {
-      if (!secret && !secretMark && foxMode === 'follow' && G.questDone('garden')) { secretMark = G.mark(s.fox.root, 1.2); G.hint = s.fox.root; }
-      if (secret && secretMark) { secretMark.remove(); secretMark = null; }
-    });
-    G.addInteract({ target: s.fox.root, radius: 1.5, enabled: () => foxMode === 'follow' && G.questDone('garden') && !secret, label: '聽狐狸說秘密', action: async () => {
-      secret = true; G.facePlayer(s.fox.root);
-      await G.say(P, '那些玫瑰一點也不像我的玫瑰。她們很美，但很空虛，沒有人會為她們而死。', '可是我的玫瑰，她一朵就比你們全部都重要。因為她是我澆水的，是我放在玻璃罩下的，是我為她拔掉毛毛蟲的……因為她是我的玫瑰。');
-      await G.say(F, '再見了。這就是我的秘密，很簡單：');
-      await G.say(F, '只有用心才能看得清楚。\n真正重要的東西，用眼睛是看不見的。');
-      await G.say(P, '真正重要的東西，用眼睛是看不見的……');
-      await G.say(F, '是你為你的玫瑰花費的時間，才使她變得那麼重要。', '你要永遠對你馴服的東西負責。你要對你的玫瑰負責……');
-      await G.say(P, '我要對我的玫瑰負責……');
-      G.quest('secret', { done: true }); foxMode = 'well';
-      G.burst(s.fox.head.getWorldPosition(V3()), 0xffe27a, 24, 1.4); G.audio.sfx('laugh');
-    } });
-    await G.waitFor(() => secret && G.questDone('pilot'));
-    // night falls; find the well
-    await G.wait(0.8);
+    const gm = G.mark(gardenAnchor, 1.5); G.hint = gardenAnchor;
+    await G.waitFor(() => G.distTo(gardenAnchor) < 3.4 && !G.busy());
+    gm.remove(); G.hint = null; G.player.locked = true;
+    await G.say(P, '你們好。'); await G.say('玫瑰們', '你好。我們是玫瑰。');
+    await G.narrate(['他的玫瑰曾說，她是全宇宙獨一無二的花。', '可是這裡，光是一座花園，就有五千朵一模一樣的花。'], 1.6);
+    await G.say(P, '我以為我很富有，擁有一朵獨一無二的花。其實，那只是一朵普通的玫瑰……');
+    await G.say(F, '不。去想一想你為她做過的事吧。', '你為她澆水、罩上玻璃罩、為她和毛毛蟲戰鬥……是你為她花費的時間，讓她變得那麼重要。');
+    G.player.locked = false; G.quest('garden', { done: true });
+    // night falls; the shadow rises by the well
     G.audio.setMood('night');
-    await G.narrate(['飛行員的水喝完了。他們在沙漠裡走了好幾個小時，夜晚降臨，星星開始發亮。', '「沙漠之所以美，是因為在某個地方，藏著一口井……」'], 1.8);
-    let t = 0; G.onUpdate(dt => { if (t < 1) { t = Math.min(1, t + dt / 3); G.dayOverride = THREE.MathUtils.lerp(0.55, -0.65, t); } });
+    await G.narrate(['夜晚降臨，星星開始發亮——除了灰色的那幾顆。', '「沙漠之所以美，是因為在某個地方，藏著一口井……」'], 1.8);
+    let t = 0; G.onUpdate(dt => { if (t < 1) { t = Math.min(1, t + dt / 3); G.dayOverride = THREE.MathUtils.lerp(0.5, -0.6, t); } });
     G.addQuest({ id: 'well', text: '在星空下尋找沙漠中的井' });
     const wellGlow = MD.glowSprite(0x9ad0ff, 2.2, 0.8); wellGlow.position.copy(s.well.root.position).addScaledVector(s.spots.well, 0.8); G.group.add(wellGlow);
+    const wm = G.mark(s.well.root, 1.8); G.hint = s.well.root;
+    await G.waitFor(() => G.distTo(s.well.root) < 5 && !G.busy());
+    wm.remove(); G.hint = null; G.quest('well', { done: true });
+    const bossDir = s.spots.well.clone().applyAxisAngle(V3(0, 1, 0), 0.25).normalize();
+    const b = await bossFight(G, 'serpent', bossDir, ['遺忘之影', '……小王子。所有人最後都會忘記。', '大人會忘記自己曾經是孩子，你也會忘記你的玫瑰……', F, '他不會忘記的！因為我們馴服了彼此——我們要對彼此負責！']);
+    G.audio.setMood('night');
+    await shard(G, b.w.up.clone());
+    G.starLaugh.value = 0.6;
+    await G.narrate(['五片星之碎片同時亮了起來。', '灰色的星星，一顆接著一顆，重新開始發光。'], 1.6);
+    G.starLaugh.value = 0;
+    // the fox's secret
+    await G.say(F, '小王子，我送你一個秘密。很簡單：');
+    await G.say(F, '只有用心才能看得清楚。\n真正重要的東西，用眼睛是看不見的。');
+    await G.say(P, '真正重要的東西，用眼睛是看不見的……');
+    await G.say(F, '你要永遠對你馴服的東西負責。你要對你的玫瑰負責……', '而我，會一直在麥田裡等你。只要看到金黃色的麥子，我就會想起你的頭髮。');
+    G.burst(C.fox.m.head.getWorldPosition(V3()), 0xffe27a, 24, 1.4); G.audio.sfx('laugh');
+    G.addQuest({ id: 'water', text: '用轆轤打水' });
     const mk = G.mark(s.well.root, 1.8); G.hint = s.well.root;
     let drank = false;
+    const p = G.player;
     G.addInteract({ target: s.well.root, radius: 1.6, enabled: () => !drank, label: '用轆轤打水', action: async () => {
       drank = true; mk.remove(); G.hint = null; p.locked = true;
       for (let i = 0; i < 5; i++) { s.well.bucket.position.y = 0.6 + i * 0.12; p.reach = i % 2; G.audio.sfx('click'); await G.wait(0.35); }
       p.reach = 0; G.burst(s.well.bucket.getWorldPosition(V3()), 0x8fd0ff, 16, 1);
-      G.audio.sfx('done'); G.quest('well', { done: true });
+      G.audio.sfx('done'); G.quest('water', { done: true });
       await G.narrate(['這水不只是一般的水。', '它來自星空下的跋涉、轆轤的歌聲、手臂的力氣……', '它就像一份禮物，對心靈很好。'], 1.4);
-      await G.say(P, '你那裡的人，在一座花園裡種了五千朵玫瑰，卻找不到他們要找的東西。', '其實他們要找的，在一朵玫瑰、或是一點點水裡就能找到。', '可是眼睛是看不見的。必須用心去找。');
+      await G.say(P, '其實大家要找的，在一朵玫瑰、或是一點點水裡就能找到。', '可是眼睛是看不見的。必須用心去找。');
       p.locked = false;
     } });
     await G.waitFor(() => drank && !p.locked);
+    C.enabled = false;
     this.s.done = true;
   }
 };
@@ -666,7 +512,8 @@ export async function playEnding(G) {
   G.audio.sfx('laugh');
   let t = 0; G.onUpdate(dt => { t += dt; G.starLaugh.value = Math.min(1, t / 2); });
   await G.wait(3);
-  await G.say(P, '我得回去了，回到我的玫瑰身邊。我要對她負責。', '我的身體太重了，帶不走……但是不要難過。我會在那顆星星上笑著。');
+  await G.say(P, '我得回去了，回到我的玫瑰身邊。我要對她負責。');
+  await G.say(F, '我跟你一起回去。我們要對彼此負責，記得嗎？');
   // a golden star descends and lifts him home
   const star = MD.makeStar(1.6); const pw = G.princePos(); const up = p.up.clone();
   star.position.copy(pw).addScaledVector(up, 12); G.group.add(star);
@@ -692,6 +539,7 @@ export async function playEnding(G) {
   const box = MD.makeBox(); MD.placeOn(pl, box, sph(65, 45), 0, 0.6); G.group.add(box);
   [[30, 120], [10, 160]].forEach(([a, b]) => { const v = MD.makeVolcano(true, 0.6); MD.placeOn(pl, v.root, sph(a, b)); v.dirty = false; G.group.add(v.root); G.onUpdate(dt => v.update(dt)); });
   MD.placeOn(pl, G.prince.root, sph(80, 10), -0.02, -0.5);
+  const fx = G.combat.fox.m; fx.root.visible = true; MD.placeOn(pl, fx.root, sph(72, 35), -0.02, -1.2); G.group.add(fx.root); G.onUpdate(dt => fx.update(dt, 0, true));
   G.sunDir.set(1, 0.1, 0.5).normalize();
   G.cam.override = { pos: V3(0, 2.2, 7.5), look: V3(0, 1.5, 0), up: V3(0, 1, 0), speed: 1.5 };
   G.starLaugh.value = 1;

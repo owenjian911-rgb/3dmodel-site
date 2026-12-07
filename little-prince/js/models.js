@@ -163,9 +163,9 @@ export function makeStar(size = 1) {
 const scleraMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 });
 const pupilMat = new THREE.MeshPhysicalMaterial({ color: 0x0b0806, roughness: 0.1, clearcoat: 1 });
 const hiMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-function addEyes(head, { r = 0.06, x = 0.08, y = 0, z = 0.2, iris = 0x6b4a2a, tall = 1.2, brow = null, browY = 0.09, spread = 0.05 } = {}) {
+function addEyes(head, { r = 0.06, x = 0.08, y = 0, z = 0.2, iris = 0x6b4a2a, tall = 1.2, brow = null, browY = 0.09, spread = 0.05, lash = false, browTilt = 0.18, glow = null } = {}) {
   const eyes = [];
-  const irisMat = mat(iris, 'gloss');
+  const irisMat = glow ? new THREE.MeshBasicMaterial({ color: glow }) : mat(iris, 'gloss');
   [-1, 1].forEach(s => {
     const g = new THREE.Group(); g.position.set(s * x, y, z); g.rotation.y = s * spread;
     const lid = new THREE.Group(); g.add(lid);
@@ -174,10 +174,17 @@ function addEyes(head, { r = 0.06, x = 0.08, y = 0, z = 0.2, iris = 0x6b4a2a, ta
     lid.add(at(sc(new THREE.Mesh(S(r * 0.4, 16, 12), pupilMat), 1, tall, 0.4), 0, -r * 0.04, r * 0.66));
     lid.add(at(new THREE.Mesh(S(r * 0.13, 10, 8), hiMat), r * 0.22, r * 0.28, r * 0.8));
     lid.add(at(new THREE.Mesh(S(r * 0.06, 8, 6), hiMat), -r * 0.2, -r * 0.25, r * 0.78));
+    if (lash) for (let k = 0; k < 3; k++) {
+      // little upswept lashes on the outer upper rim
+      const l = new THREE.Mesh(CAP(r * 0.07, r * 0.32, 6), pupilMat);
+      const a = 0.35 + k * 0.32;
+      l.position.set(s * Math.sin(a) * r * 0.98, Math.cos(a) * r * tall * 0.98, r * 0.18);
+      l.rotation.z = -s * (a + 0.25); l.rotation.x = -0.35; lid.add(l);
+    }
     head.add(g); eyes.push(lid);
     if (brow !== null) {
       const b = at(M(CAP(r * 0.16, r * 1.0, 8), brow, { k: 'hair', shadow: false }), s * x, y + browY + r * tall * 0.6, z + r * 0.1);
-      b.rotation.z = Math.PI / 2 + s * 0.18; head.add(b); eyes.push(null); g.userData.brow = b;
+      b.rotation.z = Math.PI / 2 + s * browTilt; head.add(b); eyes.push(null); g.userData.brow = b;
     }
   });
   let t = 0, next = 1 + Math.random() * 3;
@@ -224,6 +231,15 @@ export function makePrince() {
     a.add(at(M(S(0.048), SKIN, { k: 'skin' }), 0, -0.24, 0)); body.add(a); return a;
   });
   const hand = new THREE.Object3D(); hand.position.set(0, -0.26, 0.02); arms[1].add(hand);
+  // the star sword: a slim silver-blue blade, gold guard and a star pommel
+  const sword = new THREE.Group(); sword.position.set(0, -0.26, 0.02); arms[1].add(sword);
+  const bladeMat = new THREE.MeshPhysicalMaterial({ color: 0xdfefff, metalness: 0.9, roughness: 0.15, emissive: 0x6ab8ff, emissiveIntensity: 0.35, clearcoat: 1 });
+  const bladeGeo = new THREE.CylinderGeometry(0.004, 0.022, 0.44, 4, 1); bladeGeo.rotateX(Math.PI / 2); bladeGeo.scale(1, 0.4, 1); bladeGeo.translate(0, 0, 0.29);
+  const blade = new THREE.Mesh(bladeGeo, bladeMat); blade.castShadow = true; sword.add(blade);
+  sword.add(at(M(new THREE.BoxGeometry(0.13, 0.025, 0.025), GOLD, { k: 'metal' }), 0, 0, 0.07));
+  const grip = at(M(C(0.014, 0.014, 0.09, 10), 0x5a3a8a, { k: 'cloth' }), 0, 0, 0.02); grip.rotation.x = Math.PI / 2; sword.add(grip);
+  const pom = at(new THREE.Mesh(starGeo(0.035, 0.017, 0.012), mat(GOLD, 'metal')), 0, 0, -0.04); sword.add(pom);
+  const tip = at(new THREE.Object3D(), 0, 0, 0.5), base = at(new THREE.Object3D(), 0, 0, 0.14); sword.add(tip); sword.add(base);
   // big round head
   const head = at(new THREE.Group(), 0, 1.04, 0); body.add(head);
   head.add(sc(M(S(0.27, 40, 30), SKIN, { k: 'skin' }), 1, 0.97, 0.95));
@@ -242,7 +258,7 @@ export function makePrince() {
   }
   // fringe swooping across the forehead
   for (let i = 0; i < 3; i++) { const f = at(new THREE.Mesh(tuftGeo, hairMat), -0.11 + i * 0.1, 0.17, 0.15); f.rotation.x = 1.45; f.rotation.z = -0.35 + i * 0.25; f.scale.set(0.9, 0.75, 0.7); head.add(f); }
-  const eyes = addEyes(head, { r: 0.068, x: 0.095, y: 0.0, z: 0.205, iris: 0x3a7ab8, tall: 1.25, brow: 0xe0a830, browY: 0.07 });
+  const eyes = addEyes(head, { r: 0.074, x: 0.098, y: 0.0, z: 0.2, iris: 0x2f8ad8, tall: 1.28, brow: 0xe0a830, browY: 0.07, lash: true });
   [-1, 1].forEach(s => head.add(at(sc(new THREE.Mesh(S(0.05, 16, 12), mat(0xff9a9a, 'skin', { transparent: true, opacity: 0.55 })), 1, 0.6, 0.3), s * 0.15, -0.09, 0.2)));
   head.add(at(sc(M(S(0.03, 16, 12), SKIN, { k: 'skin' }), 1, 0.85, 1), 0, -0.05, 0.26));
   addSmile(head, { r: 0.05, y: -0.115, z: 0.238 });
@@ -256,19 +272,32 @@ export function makePrince() {
   body.add(scarf);
 
   let phase = 0, time = 0;
+  const ease = t => 1 - Math.pow(1 - t, 3);
   function update(dt, speed01, extra = {}) {
     time += dt; phase += dt * (4 + 8 * speed01);
     eyes.update(dt);
     const sw = Math.sin(phase) * 0.75 * speed01;
     legs[0].rotation.x = sw; legs[1].rotation.x = -sw;
-    if (!extra.holding) { arms[0].rotation.x = -sw * 0.8; arms[1].rotation.x = sw * 0.8; }
+    arms[1].rotation.z = 0.22; body.rotation.y = 0;
+    sword.visible = !extra.holding && !extra.noSword;
+    sword.rotation.x = 0.9;
+    if (!extra.holding) { arms[0].rotation.x = -sw * 0.8; arms[1].rotation.x = sw * 0.6 - 0.25; }
     else { arms[1].rotation.x = -2.6; arms[0].rotation.x = -sw * 0.8; }
     if (extra.reach) { arms[1].rotation.x = -1.2; arms[0].rotation.x = -1.2; }
+    if (extra.swing != null) {
+      // three-hit combo: sweep right->left, left->right, then an overhead chop
+      const k = ease(Math.min(1, extra.swing)), c = extra.combo || 0;
+      sword.rotation.x = Math.PI / 2;
+      if (c === 2) { arms[1].rotation.x = -3.0 + k * 2.6; arms[1].rotation.z = 0.1; body.rotation.y = 0; arms[0].rotation.x = -0.6; }
+      else { const d = c === 0 ? 1 : -1; arms[1].rotation.x = -1.45; arms[1].rotation.z = 0.25 + d * (1.1 - 2.2 * k) * 0.6; body.rotation.y = d * (0.9 - 1.8 * k); arms[0].rotation.x = 0.5; }
+    }
+    if (extra.cast) { arms[0].rotation.x = arms[1].rotation.x = -2.9; arms[0].rotation.z = -0.5; sword.rotation.x = Math.PI / 2; } else arms[0].rotation.z = -0.22;
+    if (extra.dash) { body.rotation.x = 0.45; arms[0].rotation.x = 1.0; arms[1].rotation.x = 0.9; }
     // squash & stretch bounce
     const b = Math.abs(Math.sin(phase));
     body.position.y = b * 0.05 * speed01 + Math.sin(time * 2) * 0.006;
     body.scale.set(1 + (1 - b) * 0.03 * speed01, 1 - (1 - b) * 0.04 * speed01 + Math.sin(time * 2) * 0.006, 1);
-    body.rotation.x = speed01 * 0.12;
+    if (!extra.dash) body.rotation.x = speed01 * 0.12 + (extra.hurt ? -0.25 : 0);
     head.rotation.z = Math.sin(time * 1.3) * 0.05; head.rotation.x = -speed01 * 0.1;
     const len = 0.4 + 0.5 * speed01 + (extra.wind || 0);
     for (let i = 0; i <= N; i++) {
@@ -281,7 +310,7 @@ export function makePrince() {
     sGeo.attributes.position.needsUpdate = true; sGeo.computeVertexNormals();
   }
   update(0, 0);
-  return { root, update, hand, head };
+  return { root, update, hand, head, sword, tip, base, bladeMat };
 }
 
 // ---------- caricatured adults ----------
@@ -460,39 +489,49 @@ export function makeBird(color = 0xf6f2ea) {
 // ---------- fox ----------
 export function makeFox() {
   const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
-  const OR = 0xf07a2e, WH = 0xfff6ea, DK = 0x3a2418;
-  body.add(sc(at(M(S(0.2), OR, { k: 'fur' }), 0, 0.3, 0), 0.78, 0.78, 1.3));
-  body.add(sc(at(M(S(0.12), WH, { k: 'fur' }), 0, 0.31, 0.16), 0.9, 1.15, 0.8));
+  const OR = 0xff7a26, WH = 0xfff7ec, DK = 0x3a2418;
+  body.add(sc(at(M(S(0.2), OR, { k: 'fur' }), 0, 0.3, 0), 0.8, 0.8, 1.25));
+  body.add(sc(at(M(S(0.13), WH, { k: 'fur' }), 0, 0.33, 0.15), 0.95, 1.15, 0.8));
+  // fluffy chest ruff
+  for (let i = 0; i < 5; i++) body.add(sc(at(M(S(0.06), WH, { k: 'fur' }), (i - 2) * 0.045, 0.42 - Math.abs(i - 2) * 0.02, 0.21), 1, 1.2, 0.8));
   const legs = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([sx, sz]) => {
-    const g = CAP(0.032, 0.17, 10); g.translate(0, -0.12, 0);
+    const g = CAP(0.035, 0.16, 10); g.translate(0, -0.12, 0);
     const l = at(M(g, DK, { k: 'fur' }), sx * 0.08, 0.25, sz * 0.15); body.add(l); return l;
   });
-  const head = at(new THREE.Group(), 0, 0.52, 0.26); body.add(head);
-  head.add(sc(M(S(0.15), OR, { k: 'fur' }), 1.1, 0.95, 1));
-  [-1, 1].forEach(s => head.add(sc(at(M(S(0.08), WH, { k: 'fur' }), s * 0.08, -0.05, 0.08), 1, 0.8, 0.9)));
-  const snout = at(M(new THREE.ConeGeometry(0.065, 0.16, 20), WH, { k: 'fur' }), 0, -0.04, 0.17); snout.rotation.x = Math.PI / 2; head.add(snout);
-  head.add(at(M(S(0.025), 0x1a1210, { k: 'gloss' }), 0, -0.04, 0.255));
+  const head = at(new THREE.Group(), 0, 0.56, 0.24); body.add(head);
+  head.add(sc(M(S(0.17), OR, { k: 'fur' }), 1.12, 0.98, 1));
+  // fluffy cheek tufts
+  [-1, 1].forEach(s => { head.add(sc(at(M(S(0.085), WH, { k: 'fur' }), s * 0.1, -0.06, 0.07), 1.1, 0.8, 0.9)); const t = at(M(new THREE.ConeGeometry(0.05, 0.12, 12), WH, { k: 'fur' }), s * 0.18, -0.07, 0.02); t.rotation.z = s * 1.9; head.add(t); });
+  const snout = at(M(new THREE.ConeGeometry(0.06, 0.13, 20), WH, { k: 'fur' }), 0, -0.05, 0.18); snout.rotation.x = Math.PI / 2; head.add(snout);
+  head.add(at(M(S(0.028), 0x1a1210, { k: 'gloss' }), 0, -0.045, 0.248));
+  addSmile(head, { r: 0.03, y: -0.095, z: 0.2 });
   [-1, 1].forEach(s => {
-    const ear = at(M(new THREE.ConeGeometry(0.075, 0.24, 16), OR, { k: 'fur' }), s * 0.09, 0.17, -0.02); ear.rotation.z = -s * 0.3; sc(ear, 1, 1, 0.55); head.add(ear);
-    ear.add(at(sc(M(new THREE.ConeGeometry(0.045, 0.14, 12), 0xffd8c8, { k: 'fur' }), 1, 1, 0.5), 0, -0.02, 0.03));
-    ear.add(at(M(new THREE.ConeGeometry(0.035, 0.07, 12), DK, { k: 'fur' }), 0, 0.09, 0));
+    const ear = at(M(new THREE.ConeGeometry(0.085, 0.27, 16), OR, { k: 'fur' }), s * 0.1, 0.19, -0.02); ear.rotation.z = -s * 0.32; sc(ear, 1, 1, 0.55); head.add(ear);
+    ear.add(at(sc(M(new THREE.ConeGeometry(0.05, 0.16, 12), 0xffc8c0, { k: 'fur' }), 1, 1, 0.5), 0, -0.02, 0.03));
+    ear.add(at(M(new THREE.ConeGeometry(0.04, 0.08, 12), DK, { k: 'fur' }), 0, 0.1, 0));
   });
-  const eyes = addEyes(head, { r: 0.04, x: 0.065, y: 0.03, z: 0.12, iris: 0xc88a20, tall: 1.2, spread: 0.3 });
-  const tail = at(new THREE.Group(), 0, 0.34, -0.24); body.add(tail);
-  tail.add(sc(at(M(S(0.12), OR, { k: 'fur' }), 0, 0.05, -0.2), 0.95, 0.95, 2.3));
-  tail.add(sc(at(M(S(0.08), WH, { k: 'fur' }), 0, 0.07, -0.45), 1, 1, 1.2));
-  tail.rotation.x = 0.4;
-  let t = 0, phase = 0;
-  function update(dt, speed01 = 0, sitting = false) {
+  const eyes = addEyes(head, { r: 0.05, x: 0.072, y: 0.035, z: 0.125, iris: 0xe0a020, tall: 1.3, spread: 0.3, lash: true, brow: 0xd85a18, browY: 0.04 });
+  // big plume of a tail, with a glowing fox-fire tip
+  const tail = at(new THREE.Group(), 0, 0.36, -0.24); body.add(tail);
+  [[0, 0.04, -0.12, 0.1, 1.5], [0, 0.08, -0.3, 0.14, 1.6], [0, 0.12, -0.48, 0.12, 1.3]].forEach(([x, y, z, r, l]) => tail.add(sc(at(M(S(r), OR, { k: 'fur' }), x, y, z), 0.95, 0.95, l)));
+  tail.add(sc(at(M(S(0.1), WH, { k: 'fur' }), 0, 0.14, -0.62), 1, 1, 1.25));
+  const fire = glowSprite(0xffa040, 0.45, 0.8); fire.position.set(0, 0.16, -0.7); tail.add(fire);
+  tail.rotation.x = 0.5;
+  let t = 0, phase = 0, glow = 0;
+  function update(dt, speed01 = 0, sitting = false, extra = {}) {
     t += dt; phase += dt * (3 + 12 * speed01); eyes.update(dt);
     const sw = Math.sin(phase) * 0.6 * speed01;
     legs[0].rotation.x = sw; legs[3].rotation.x = sw; legs[1].rotation.x = -sw; legs[2].rotation.x = -sw;
     tail.rotation.y = Math.sin(t * (sitting ? 2 : 5)) * 0.45;
-    body.rotation.x = THREE.MathUtils.lerp(body.rotation.x, sitting ? -0.35 : 0, dt * 4);
+    let bx = sitting ? -0.35 : 0;
+    if (extra.pounce) { bx = -0.5 + extra.pounce * 0.9; legs.forEach((l, i) => l.rotation.x = i < 2 ? -1.1 : 0.9); }
+    body.rotation.x = THREE.MathUtils.lerp(body.rotation.x, bx, Math.min(1, dt * 10));
     head.rotation.x = sitting ? 0.3 : 0; head.rotation.y = Math.sin(t * 0.7) * 0.3; head.rotation.z = Math.sin(t * 0.5) * 0.12;
-    body.position.y = Math.abs(Math.sin(phase)) * 0.04 * speed01;
+    body.position.y = Math.abs(Math.sin(phase)) * 0.04 * speed01 + (extra.hop || 0);
+    glow = THREE.MathUtils.lerp(glow, extra.cast ? 1 : 0, Math.min(1, dt * 8));
+    fire.scale.setScalar(0.45 + glow * 0.9 + Math.sin(t * 9) * 0.04); fire.material.opacity = 0.55 + glow * 0.4;
   }
-  return { root, update, head };
+  return { root, update, head, tailTip: fire };
 }
 
 export function makeRat() {
@@ -622,4 +661,183 @@ export function makeBox() {
   g.add(at(M(RB(0.3, 0.2, 0.22), 0xe0bc80, { k: 'cloth' }), 0, 0.1, 0));
   [-0.07, 0, 0.07].forEach(x => g.add(at(new THREE.Mesh(S(0.013, 8, 6), pupilMat), x, 0.13, 0.112)));
   return g;
+}
+
+// =================================================================== enemies & bosses
+// Each enemy owns its materials so it can flash white when hit.
+function kit() {
+  const mats = [];
+  const E = (geom, color, kind = 'default', extra = {}) => {
+    const m = mat(color, kind, { ...extra }); mats.push(m);
+    const mesh = new THREE.Mesh(geom, m); mesh.castShadow = true; mesh.receiveShadow = true; return mesh;
+  };
+  return { mats, E };
+}
+function glyphSprite(txt, color = '#ffe27a', size = 0.4) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'); g.font = '900 48px "Noto Sans TC",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 8; g.strokeStyle = 'rgba(60,30,0,.8)'; g.strokeText(txt, 32, 34); g.fillStyle = color; g.fillText(txt, 32, 34);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false })); s.scale.setScalar(size); return s;
+}
+const ANGRY = { browTilt: -0.5, brow: 0x2a1a10, browY: 0.02 };
+const glowEye = (head, r, x, y, z, color) => [-1, 1].forEach(s => { const e = at(new THREE.Mesh(S(r, 14, 10), new THREE.MeshBasicMaterial({ color })), s * x, y, z); e.scale.set(1.2, 0.8, 0.6); head.add(e); });
+
+export function makeEnemy(kind) {
+  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
+  const { mats, E } = kit();
+  let anim = () => { }; let eyes = null; const extra = {};
+  switch (kind) {
+    case 'caterpillar': {
+      const segs = [];
+      for (let i = 0; i < 5; i++) { const sg = at(E(S(0.12 - i * 0.008), i % 2 ? 0x8ad84a : 0x6cc040, 'plant'), 0, 0.12, -i * 0.16); body.add(sg); segs.push(sg); sg.add(at(E(S(0.03), 0xffe05a, 'gloss'), 0, 0.1, 0)); }
+      const head = at(new THREE.Group(), 0, 0.2, 0.12); body.add(head);
+      head.add(E(S(0.15), 0x9be05a, 'plant'));
+      eyes = addEyes(head, { r: 0.05, x: 0.06, y: 0.03, z: 0.1, iris: 0x4a2a10, ...ANGRY });
+      [-1, 1].forEach(s => { const a = at(E(C(0.008, 0.008, 0.18, 6), 0x3a5a20), s * 0.06, 0.18, 0); a.rotation.z = -s * 0.4; head.add(a); a.add(at(E(S(0.03), 0xff7aa0, 'gloss'), 0, 0.09, 0)); });
+      anim = (t, sp) => segs.forEach((g, i) => { g.position.y = 0.12 + Math.max(0, Math.sin(t * 8 - i * 1.1)) * 0.05 * (0.4 + sp); });
+      break;
+    }
+    case 'baobabling': case 'titan': {
+      const big = kind === 'titan', k = big ? 3.2 : 1;
+      body.scale.setScalar(k);
+      const trunk = at(E(C(0.13, 0.19, 0.36, 18), 0xa0764e, 'wood'), 0, 0.26, 0); body.add(trunk);
+      const head = at(new THREE.Group(), 0, 0.3, 0.16); body.add(head);
+      if (big) glowEye(head, 0.04, 0.07, 0.04, 0.03, 0xd8ff6a); else eyes = addEyes(head, { r: 0.045, x: 0.06, y: 0.02, z: 0.02, iris: 0x2a5a10, ...ANGRY });
+      head.add(at(sc(E(S(0.05), 0x5a2a1a, 'gloss'), 1, 0.5, 0.4), 0, -0.07, 0.03));
+      const crown = new THREE.Group(); crown.position.y = 0.48; body.add(crown);
+      for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; crown.add(at(sc(E(S(0.1), i % 2 ? 0x5cb848 : 0x7ad05a, 'plant'), 1, 0.7, 1), Math.cos(a) * 0.12, 0.02 + (i % 2) * 0.04, Math.sin(a) * 0.12)); }
+      crown.add(at(E(S(0.12), 0x8ad866, 'plant'), 0, 0.09, 0));
+      if (big) for (let i = 0; i < 4; i++) crown.add(at(E(S(0.04), 0xff7a9a, 'gloss'), Math.cos(i * 1.7) * 0.17, 0.08, Math.sin(i * 1.7) * 0.17));
+      const arms = [-1, 1].map(s => { const a = at(E(CAP(0.035, 0.14, 8), 0x8a6040, 'wood'), s * 0.18, 0.3, 0); a.rotation.z = s * 1.0; body.add(a); a.add(at(E(S(0.05), 0x6cc050, 'plant'), 0, 0.1, 0)); return a; });
+      const legs = [-1, 1].map(s => { const l = at(E(CAP(0.045, 0.06, 8), 0x8a6040, 'wood'), s * 0.08, 0.06, 0); body.add(l); return l; });
+      anim = (t, sp, w) => { legs[0].position.y = 0.06 + Math.max(0, Math.sin(t * 9)) * 0.04 * sp; legs[1].position.y = 0.06 + Math.max(0, -Math.sin(t * 9)) * 0.04 * sp; arms.forEach((a, i) => a.rotation.z = (i ? 1 : -1) * (1.0 + w * 1.4 + Math.sin(t * 3 + i) * 0.1)); crown.rotation.y = Math.sin(t * 2) * 0.15; };
+      break;
+    }
+    case 'rat': case 'ratking': {
+      const big = kind === 'ratking'; body.scale.setScalar(big ? 3.4 : 1.7);
+      body.add(sc(at(E(S(0.085), big ? 0x8a8494 : 0xa8a8b4, 'fur'), 0, 0.085, 0), 0.85, 0.8, 1.3));
+      const head = at(new THREE.Group(), 0, 0.12, 0.09); body.add(head);
+      head.add(sc(E(S(0.06), big ? 0x9a94a4 : 0xb8b8c4, 'fur'), 1, 0.95, 1.1));
+      head.add(at(E(S(0.014), 0xf08090, 'gloss'), 0, -0.005, 0.068));
+      [-1, 1].forEach(s => head.add(sc(at(E(S(0.035), 0xf0b8c0, 'skin'), s * 0.045, 0.05, -0.01), 1, 1, 0.35)));
+      if (big) glowEye(head, 0.012, 0.025, 0.018, 0.05, 0xff4a4a); else eyes = addEyes(head, { r: 0.018, x: 0.025, y: 0.015, z: 0.045, iris: 0x8a1a1a, ...ANGRY, brow: null });
+      const tail = at(E(C(0.004, 0.009, 0.22, 6), 0xf0b8c0, 'skin'), 0, 0.06, -0.18); tail.rotation.x = 1.2; body.add(tail);
+      if (big) {
+        const cr = at(new THREE.Group(), 0, 0.06, -0.005); head.add(cr);
+        cr.add(E(C(0.04, 0.036, 0.03, 10, 1), 0xffc93c, 'metal'));
+        for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2; const sp = at(E(new THREE.ConeGeometry(0.01, 0.03, 6), 0xffc93c, 'metal'), Math.cos(a) * 0.035, 0.028, Math.sin(a) * 0.035); cr.add(sp); cr.add(at(E(S(0.007), 0xe8324e, 'gloss'), Math.cos(a) * 0.04, 0.005, Math.sin(a) * 0.04)); }
+        const cape = at(E(new THREE.ConeGeometry(0.1, 0.14, 16, 1, true), 0x7a2aa8, 'cloth', { side: THREE.DoubleSide }), 0, 0.09, -0.02); body.add(cape);
+        const sceptre = at(E(C(0.004, 0.004, 0.18, 6), 0xffc93c, 'metal'), 0.07, 0.1, 0.06); body.add(sceptre); sceptre.add(at(E(S(0.016), 0xe8324e, 'gloss'), 0, 0.09, 0));
+        extra.sceptre = sceptre;
+      } else {
+        const helm = at(E(new THREE.SphereGeometry(0.05, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), 0xc0c4d0, 'metal'), 0, 0.02, -0.005); head.add(helm);
+        helm.add(at(E(new THREE.ConeGeometry(0.01, 0.04, 6), 0xe8324e, 'cloth'), 0, 0.06, 0));
+        const spear = at(E(C(0.003, 0.003, 0.2, 5), 0x8a6040, 'wood'), 0.06, 0.1, 0.03); body.add(spear); spear.add(at(E(new THREE.ConeGeometry(0.008, 0.03, 6), 0xd0d4e0, 'metal'), 0, 0.11, 0));
+      }
+      anim = (t, sp) => { tail.rotation.z = Math.sin(t * 6) * 0.4; body.position.y = Math.abs(Math.sin(t * 14)) * 0.02 * sp; };
+      break;
+    }
+    case 'wisp': case 'shade': {
+      const big = kind === 'shade'; body.scale.setScalar(big ? 2.8 : 1);
+      const col = big ? 0x2a1d4a : 0x8a6ae0;
+      const blob = at(E(S(0.16), col, 'gloss', { emissive: big ? 0x2a0a5a : 0x6a3ad0, emissiveIntensity: big ? 0.6 : 1.2, transparent: true, opacity: 0.92 }), 0, 0.2, 0); body.add(blob);
+      const tailG = new THREE.ConeGeometry(0.15, 0.32, 18, 1, true); tailG.rotateX(Math.PI); tailG.translate(0, -0.12, -0.02);
+      const tl = at(E(tailG, col, 'gloss', { emissive: big ? 0x1a0a3a : 0x5a2ab0, emissiveIntensity: 1, transparent: true, opacity: 0.8, side: THREE.DoubleSide }), 0, 0.12, 0); body.add(tl);
+      const head = at(new THREE.Group(), 0, 0.22, 0.12); body.add(head);
+      glowEye(head, 0.032, 0.055, 0.02, 0.02, big ? 0xffd040 : 0xfff6c0);
+      if (big) {
+        const hood = at(E(new THREE.SphereGeometry(0.2, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.6), 0x1a1030, 'cloth', { side: THREE.DoubleSide }), 0, 0.22, -0.02); body.add(hood);
+        [-1, 1].forEach(s => { const c = at(E(new THREE.ConeGeometry(0.03, 0.18, 8), 0x1a1030, 'cloth'), s * 0.2, 0.16, 0.05); c.rotation.z = s * 2.2; body.add(c); });
+      }
+      const g = glowSprite(big ? 0x8a5aff : 0xb89aff, big ? 0.8 : 0.9, 0.7); g.position.y = 0.2; body.add(g);
+      anim = (t, sp, w) => { tl.rotation.z = Math.sin(t * 4) * 0.2; tl.scale.y = 1 + Math.sin(t * 6) * 0.1; blob.scale.setScalar(1 + w * 0.25); };
+      break;
+    }
+    case 'coin': {
+      const coins = [];
+      for (let i = 0; i < 5; i++) { const c = at(E(C(0.16, 0.16, 0.07, 28), 0xffc93c, 'metal'), Math.sin(i * 2.1) * 0.02, 0.04 + i * 0.075, Math.cos(i * 2.1) * 0.02); body.add(c); coins.push(c); c.add(at(E(C(0.11, 0.11, 0.075, 24), 0xffb020, 'metal'), 0, 0, 0)); }
+      const head = at(new THREE.Group(), 0, 0.3, 0.12); body.add(head);
+      eyes = addEyes(head, { r: 0.045, x: 0.06, y: 0, z: 0.03, iris: 0x1a6a2a, ...ANGRY });
+      const arms = [-1, 1].map(s => { const a = new THREE.Group(); a.position.set(s * 0.18, 0.24, 0); body.add(a); for (let i = 0; i < 3; i++) { const c = at(E(C(0.05, 0.05, 0.025, 16), 0xffd65a, 'metal'), 0, -i * 0.05, 0); c.rotation.z = Math.PI / 2; a.add(c); } return a; });
+      anim = (t, sp, w) => { coins.forEach((c, i) => c.rotation.y = t * (i % 2 ? 1 : -1) * 0.8); arms.forEach((a, i) => a.rotation.x = Math.sin(t * 8 + i * 3) * 0.5 * sp - w * 2); };
+      break;
+    }
+    case 'bat': {
+      body.add(sc(at(E(S(0.09), 0x3a3a7a, 'fur'), 0, 0.1, 0), 1, 1, 0.9));
+      const head = at(new THREE.Group(), 0, 0.13, 0.06); body.add(head);
+      glowEye(head, 0.018, 0.03, 0.01, 0.025, 0xffe040);
+      [-1, 1].forEach(s => { const e = at(E(new THREE.ConeGeometry(0.025, 0.07, 8), 0x3a3a7a, 'fur'), s * 0.04, 0.07, -0.02); head.add(e); });
+      const wings = [-1, 1].map(s => { const w = new THREE.Group(); w.position.set(s * 0.06, 0.11, 0); body.add(w); const shape = new THREE.Shape(); shape.moveTo(0, 0); shape.lineTo(0.22, 0.08); shape.lineTo(0.18, -0.02); shape.lineTo(0.12, 0.0); shape.lineTo(0.08, -0.04); shape.lineTo(0, -0.03); const m = E(new THREE.ShapeGeometry(shape), 0x5a4aa8, 'cloth', { side: THREE.DoubleSide }); m.scale.x = s; m.rotation.x = Math.PI / 2; w.add(m); return w; });
+      const digit = glyphSprite(String(Math.floor(Math.random() * 10)), '#ffe27a', 0.18); digit.position.set(0, 0.11, 0.1); body.add(digit);
+      anim = t => wings.forEach((w, i) => w.rotation.z = (i ? -1 : 1) * Math.sin(t * 18) * 0.7);
+      break;
+    }
+    case 'ledger': {
+      body.scale.setScalar(2.6);
+      const cols = [0x8a2a3a, 0x2a4a8a, 0x3a7a4a, 0x8a5a2a];
+      const books = [];
+      for (let i = 0; i < 4; i++) { const b = at(E(new THREE.BoxGeometry(0.34 - i * 0.03, 0.09, 0.26), cols[i], 'cloth'), 0, 0.05 + i * 0.095, 0); b.rotation.y = (i - 1.5) * 0.15; body.add(b); b.add(at(E(new THREE.BoxGeometry(0.31 - i * 0.03, 0.07, 0.02), 0xfff4dc), 0, 0, 0.125)); books.push(b); }
+      const head = at(new THREE.Group(), 0, 0.33, 0.14); body.add(head);
+      glowEye(head, 0.02, 0.05, 0, 0, 0xffd040);
+      const arms = [-1, 1].map(s => { const a = at(E(C(0.035, 0.035, 0.22, 12), 0xfff0d0), s * 0.22, 0.22, 0); a.rotation.z = s * 0.6; body.add(a); return a; });
+      const orbit = new THREE.Group(); orbit.position.y = 0.3; body.add(orbit);
+      ['7', '$', '3', '%', '9'].forEach((d, i) => { const g = glyphSprite(d, '#ffe27a', 0.12); const a = i / 5 * Math.PI * 2; g.position.set(Math.cos(a) * 0.3, Math.sin(i) * 0.05, Math.sin(a) * 0.3); orbit.add(g); });
+      anim = (t, sp, w) => { orbit.rotation.y = t * 1.5; books.forEach((b, i) => b.position.x = Math.sin(t * 2 + i) * 0.01); arms.forEach((a, i) => a.rotation.z = (i ? 1 : -1) * (0.6 + w * 1.6)); };
+      break;
+    }
+    case 'wraith': {
+      const cone = at(E(new THREE.ConeGeometry(0.18, 0.5, 20, 1, true), 0xe0b070, 'default', { transparent: true, opacity: 0.85, side: THREE.DoubleSide }), 0, 0.25, 0); cone.rotation.x = Math.PI; body.add(cone);
+      const rings = [0, 1, 2].map(i => { const r = at(E(new THREE.TorusGeometry(0.12 + i * 0.03, 0.015, 6, 20), 0xf0c888), 0, 0.12 + i * 0.12, 0); r.rotation.x = Math.PI / 2; body.add(r); return r; });
+      const head = at(new THREE.Group(), 0, 0.52, 0); body.add(head);
+      head.add(E(S(0.13), 0xe8c080, 'default', { transparent: true, opacity: 0.9 }));
+      glowEye(head, 0.026, 0.05, 0.01, 0.1, 0xff8a30);
+      anim = (t, sp, w) => { rings.forEach((r, i) => { r.rotation.z = t * (3 + i); r.position.y = 0.12 + i * 0.12 + Math.sin(t * 4 + i) * 0.02; }); cone.rotation.y = t * 2; head.position.y = 0.52 + w * 0.08; };
+      break;
+    }
+    case 'crawler': {
+      const trunk = at(E(CAP(0.13, 0.2, 14), 0x4aa050, 'plant'), 0, 0.3, 0); body.add(trunk);
+      for (let i = 0; i < 10; i++) { const a = i * 2.4, y = 0.18 + (i % 5) * 0.06; const sp = at(E(new THREE.ConeGeometry(0.01, 0.06, 4), 0xfff4c0), Math.cos(a) * 0.135, y, Math.sin(a) * 0.135); sp.rotation.z = -Math.cos(a) * 1.5; sp.rotation.x = Math.sin(a) * 1.5; body.add(sp); }
+      const arms = [-1, 1].map(s => { const a = at(E(CAP(0.06, 0.1, 10), 0x52aa58, 'plant'), s * 0.18, 0.32, 0); a.rotation.z = s * 0.6; body.add(a); return a; });
+      body.add(at(E(S(0.05), 0xff6a9a, 'gloss'), 0, 0.52, 0));
+      const head = at(new THREE.Group(), 0, 0.36, 0.11); body.add(head);
+      eyes = addEyes(head, { r: 0.04, x: 0.055, y: 0, z: 0.01, iris: 0x8a2a1a, ...ANGRY });
+      const legs = [0, 1, 2, 3].map(i => { const l = at(E(CAP(0.025, 0.06, 6), 0x3a8040, 'plant'), (i % 2 ? 1 : -1) * 0.08, 0.05, (i < 2 ? 1 : -1) * 0.07); body.add(l); return l; });
+      anim = (t, sp, w) => { legs.forEach((l, i) => l.rotation.x = Math.sin(t * 12 + i * 1.6) * 0.6 * sp); arms.forEach((a, i) => a.rotation.z = (i ? 1 : -1) * (0.6 + w * 1.2)); };
+      break;
+    }
+    case 'serpent': {
+      // head only; combat.js lays the body segments along the head's trail
+      body.scale.setScalar(2.2);
+      const head = at(new THREE.Group(), 0, 0.22, 0); body.add(head);
+      head.add(sc(E(S(0.2), 0x2a1d4a, 'gloss', { emissive: 0x24104a, emissiveIntensity: 0.6 }), 1, 0.8, 1.3));
+      glowEye(head, 0.035, 0.09, 0.07, 0.17, 0xff6aff);
+      [-1, 1].forEach(s => { const h = at(E(new THREE.ConeGeometry(0.035, 0.18, 8), 0xc8b8ff, 'gloss'), s * 0.09, 0.15, -0.08); h.rotation.x = -0.7; h.rotation.z = -s * 0.3; head.add(h); });
+      const jaw = at(sc(E(S(0.14), 0x3a2a5a, 'gloss'), 1, 0.4, 1.2), 0, -0.09, 0.04); head.add(jaw);
+      const g = glowSprite(0xa060ff, 0.8, 0.6); g.position.set(0, 0.2, 0); body.add(g);
+      const segs = [];
+      for (let i = 0; i < 14; i++) {
+        const r = 0.36 * (1 - i / 18);
+        const m = new THREE.Mesh(S(r, 18, 12), mat(0x2a1d4a, 'gloss', { emissive: i % 2 ? 0x3a1a6a : 0x1a0a3a, emissiveIntensity: 0.7 })); m.castShadow = true; mats.push(m.material);
+        if (i % 2 === 0) { const sp = at(new THREE.Mesh(new THREE.ConeGeometry(r * 0.35, r * 0.8, 6), mat(0xc8b8ff, 'gloss')), 0, r * 0.9, 0); m.add(sp); }
+        segs.push(m);
+      }
+      extra.segs = segs;
+      anim = (t, sp, w) => { jaw.position.y = -0.09 - w * 0.06 - Math.max(0, Math.sin(t * 2)) * 0.02; };
+      break;
+    }
+  }
+  return {
+    root, body, mats, ...extra,
+    update(dt, t, speed01 = 0, wind = 0) { eyes?.update(dt); anim(t, speed01, wind); }
+  };
+}
+
+// a healing heart pickup
+export function makeHeart(size = 1) {
+  const g = new THREE.Group();
+  const s = new THREE.Shape(); s.moveTo(0, -0.12); s.bezierCurveTo(-0.2, 0.02, -0.12, 0.16, 0, 0.07); s.bezierCurveTo(0.12, 0.16, 0.2, 0.02, 0, -0.12);
+  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.05, bevelEnabled: true, bevelSize: 0.025, bevelThickness: 0.025, bevelSegments: 3 }); geo.center();
+  const m = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({ color: 0xff4a6a, emissive: 0xff2a4a, emissiveIntensity: 0.6, roughness: 0.2, clearcoat: 1 }));
+  m.scale.setScalar(size * 1.4); g.add(m); g.add(glowSprite(0xff8aa0, 0.8 * size, 0.6)); g.userData.spin = m; return g;
 }

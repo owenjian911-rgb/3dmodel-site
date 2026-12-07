@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Audio } from './audio.js';
 import * as MD from './models.js';
 import { LEVELS, playEnding } from './levels.js';
+import { createCombat } from './combat.js';
 import { EffectComposer } from '../lib/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from '../lib/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../lib/addons/postprocessing/UnrealBloomPass.js';
@@ -29,7 +30,7 @@ scene.environmentIntensity = 0.4;
 // cinematic post: bloom + filmic tone mapping
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.4, 0.5, 1.15);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.5, 1.1);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
@@ -44,16 +45,16 @@ const skyMat = new THREE.ShaderMaterial({
     float h21(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5); }
     void main(){
       vec3 d = normalize(vDir); float h = dot(d, uUp); float s = max(dot(d, uSun), 0.);
-      vec3 night = mix(vec3(.10,.16,.36), vec3(.05,.07,.22), smoothstep(-.3,.9,h));
-      vec3 day = mix(vec3(.74,.86,1.), vec3(.24,.50,.93), smoothstep(-.2,.7,h));
-      vec3 dusk = mix(vec3(1.,.55,.32), vec3(.42,.30,.66), smoothstep(-.15,.65,h));
+      vec3 night = mix(vec3(.18,.14,.42), vec3(.05,.06,.24), smoothstep(-.3,.9,h));
+      vec3 day = mix(vec3(.68,.83,1.), vec3(.20,.46,.96), smoothstep(-.2,.7,h));
+      vec3 dusk = mix(vec3(1.,.50,.42), vec3(.48,.28,.72), smoothstep(-.15,.65,h));
       float dayT = smoothstep(-.15,.45,uDay), duskT = 1. - smoothstep(0., .45, abs(uDay - .05));
       vec3 col = mix(night, day, dayT); col = mix(col, dusk, duskT * .85);
       col += vec3(1.,.75,.45) * pow(s, 12.) * (.12 + duskT * .3) * (1. - uSpace*.6);
       col += vec3(4.,3.4,2.6) * smoothstep(.9985, .9993, s);
       // soft nebula washes (watercolor-ish)
       float n = sin(d.x*3.1+d.y*1.7)*sin(d.z*2.3-d.y*2.9)*.5+.5;
-      col += vec3(.25,.12,.35) * n * (1.-dayT) * .25;
+      col += vec3(.35,.14,.45) * n * (1.-dayT) * .3;
       col = mix(col, mix(vec3(.06,.08,.22), vec3(.22,.14,.38), n), uSpace);
       col = pow(max(col, 0.), vec3(2.2)) * 0.8; // authored in sRGB -> linear HDR
       gl_FragColor = vec4(col, 1.);
@@ -109,6 +110,28 @@ const G = {
 window.G = G; G.LEVELS = LEVELS;
 const prince = MD.makePrince(); G.prince = prince;
 const princeWorld = V3();
+const C = createCombat(G);
+
+// floating fairy dust around the hero: world-stable sparkles that wrap in a box
+const dust = (() => {
+  const N = 220, pos = new Float32Array(N * 3), ph = new Float32Array(N), col = new Float32Array(N * 3);
+  const pal = [[1, .85, .45], [1, .6, .8], [.7, .85, 1]];
+  for (let i = 0; i < N; i++) { pos.set([Math.random() * 12, Math.random() * 12, Math.random() * 12], i * 3); ph[i] = Math.random() * 6.28; col.set(pal[i % 3], i * 3); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('ph', new THREE.BufferAttribute(ph, 1)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const m = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 }, uOrigin: { value: V3() }, uOp: { value: 0 } },
+    vertexShader: `attribute float ph; attribute vec3 color; uniform float uTime; uniform vec3 uOrigin; varying float vA; varying vec3 vC;
+      void main(){ vec3 p = position + vec3(sin(uTime*.3+ph)*.6, uTime*.25, cos(uTime*.27+ph)*.6);
+        p = mod(p - uOrigin, 12.) - 6. + uOrigin;
+        vec4 mv = viewMatrix * vec4(p, 1.); gl_Position = projectionMatrix * mv;
+        float d = length(p - uOrigin); vA = (.5 + .5*sin(uTime*3.+ph*5.)) * smoothstep(6., 3., d) * smoothstep(1.5, 3., -mv.z); vC = color;
+        gl_PointSize = min(7., (2. + 3.*fract(ph)) * (12. / -mv.z)); }`,
+    fragmentShader: `uniform float uOp; varying float vA; varying vec3 vC; void main(){ float d = length(gl_PointCoord-.5); float a = pow(max(0., 1.-d*2.), 2.) * vA * uOp; gl_FragColor = vec4(vC*a, a); }`
+  });
+  const p = new THREE.Points(g, m); p.frustumCulled = false; scene.add(p); return p;
+})();
 
 // ---------------------------------------------------------------- planet / level helpers
 G.setPlanet = opts => {
@@ -184,7 +207,10 @@ G.fade = (to, color = '#000', ms = 1200) => new Promise(r => { const f = $('fade
 // ---------------------------------------------------------------- dialog
 let dialog = null;
 const dEl = $('dialog'), dName = dEl.querySelector('.name'), dText = dEl.querySelector('.text'), dOpts = dEl.querySelector('.opts'), dNext = dEl.querySelector('.next');
+const dialogQueue = [];
 function openDialog(name, text, opts) {
+  // never stomp on a dialog that is already open: queue behind it
+  if (dialog) return new Promise(r => dialogQueue.push(r)).then(() => openDialog(name, text, opts));
   return new Promise(resolve => {
     dEl.classList.remove('hidden'); dName.textContent = name; dName.style.display = name ? '' : 'none';
     dText.textContent = ''; dOpts.innerHTML = ''; dNext.style.display = 'none';
@@ -200,7 +226,7 @@ function finishTyping() {
     });
   } else dNext.style.display = '';
 }
-function closeDialog(v) { const d = dialog; dialog = null; dEl.classList.add('hidden'); audio.sfx('click'); d.resolve(v); }
+function closeDialog(v) { const d = dialog; dialog = null; dEl.classList.add('hidden'); audio.sfx('click'); d.resolve(v); const n = dialogQueue.shift(); if (n) n(); }
 function advanceDialog() {
   if (!dialog) return false;
   if (!dialog.done) finishTyping(); else if (!dialog.opts) closeDialog();
@@ -237,16 +263,29 @@ addEventListener('keydown', e => {
     [...dOpts.children].forEach((b, k) => b.classList.toggle('sel', k === dialog.sel));
     const num = parseInt(e.key); if (num >= 1 && num <= dialog.opts.length) { closeDialog(num - 1); return; }
   }
-  if (['KeyE', 'Space', 'Enter'].includes(e.code)) action();
+  if (['KeyE', 'Enter'].includes(e.code)) action();
+  else if (e.code === 'Space') { if (!advanceDialog()) C.dash(); }
+  else if (e.code === 'KeyJ') { if (!advanceDialog()) C.attack(); }
+  else if (['KeyK', 'ShiftLeft', 'ShiftRight'].includes(e.code)) C.dash();
+  else if (['KeyL', 'KeyQ'].includes(e.code)) C.skill();
+  else if (e.code === 'KeyF') C.foxSkill();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 function action() { if (advanceDialog()) return; tryInteract(); }
 
 let drag = null;
-canvas.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') { drag = { x: e.clientX, y: e.clientY }; } });
+canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'mouse') return;
+  // left click attacks (or advances dialog); right / middle drag turns the camera. Left drag also turns it.
+  drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, btn: e.button, moved: false };
+  if (e.button === 0) { if (!advanceDialog()) C.attack(); }
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('pointermove', e => {
   if (!drag || e.pointerType !== 'mouse') return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
+  drag.moved = true;
   rotateCam(e.clientX - drag.x, e.clientY - drag.y); drag.x = e.clientX; drag.y = e.clientY;
 });
 addEventListener('pointerup', e => { if (e.pointerType === 'mouse') drag = null; });
@@ -288,6 +327,8 @@ addEventListener('touchend', e => {
   }
 });
 $('actbtn').addEventListener('click', e => { e.stopPropagation(); action(); });
+const tb = (id, fn) => $(id).addEventListener('touchstart', e => { e.preventDefault(); e.stopPropagation(); fn(); }, { passive: false });
+tb('tAtk', () => { if (!advanceDialog()) C.attack(); }); tb('tDash', () => C.dash()); tb('tSkill', () => C.skill()); tb('tFox', () => C.foxSkill());
 $('muteBtn').addEventListener('click', () => { $('muteBtn').textContent = audio.toggleMute() ? '✕' : '♪'; });
 
 function inputVec() {
@@ -299,6 +340,12 @@ function inputVec() {
   return { x, z };
 }
 G.input = inputVec;
+// the input as a world-space tangent direction on the planet (or null)
+G.inputDir = () => {
+  const { x, z } = inputVec(); if (Math.hypot(x, z) < 0.1) return null;
+  const up = G.player.up, ref = G.cam.ref.clone().addScaledVector(up, -G.cam.ref.dot(up)).normalize();
+  return ref.multiplyScalar(z).addScaledVector(V3().crossVectors(ref, up), x).normalize();
+};
 
 // ---------------------------------------------------------------- player on sphere
 const tmp = V3(), tmp2 = V3(), axis = V3(), mtx = new THREE.Matrix4();
@@ -308,12 +355,14 @@ function updatePlayer(dt) {
   const up = p.up, camRef = G.cam.ref;
   camRef.addScaledVector(up, -camRef.dot(up)).normalize();
   const camRight = tmp2.crossVectors(camRef, up);
-  let { x, z } = (p.locked || dialog || G.cam.override) ? { x: 0, z: 0 } : inputVec();
+  let { x, z } = (p.locked || dialog || G.cam.override || C.downed) ? { x: 0, z: 0 } : inputVec();
   const desired = tmp.copy(camRef).multiplyScalar(z).addScaledVector(camRight, x);
-  const mag = desired.length();
-  const target = mag > 0.05 ? p.maxSpeed * Math.min(1, mag) : 0;
-  p.speed = THREE.MathUtils.lerp(p.speed, target, 1 - Math.exp(-10 * dt));
-  if (mag > 0.05) {
+  let mag = desired.length();
+  const slow = (C.swingT >= 0 ? 0.3 : 1) * (C.castT > 0 ? 0.15 : 1);
+  const target = mag > 0.05 ? p.maxSpeed * Math.min(1, mag) * slow : 0;
+  if (C.dashT > 0) { C.dashT -= dt; p.speed = 9; mag = 0; }
+  else p.speed = THREE.MathUtils.lerp(p.speed, target, 1 - Math.exp(-10 * dt));
+  if (mag > 0.05 && C.swingT < 0) {
     desired.normalize();
     // turn smoothly; handle reversal by stepping through a perpendicular
     if (p.fwd.dot(desired) < -0.95) desired.add(tmp2.crossVectors(up, p.fwd).multiplyScalar(0.3)).normalize();
@@ -337,7 +386,7 @@ function updatePlayer(dt) {
   const r = prince.root;
   r.position.copy(up).multiplyScalar(pl.heightAt(up) - 0.02 + (p.lift || 0));
   mtx.makeBasis(axis.crossVectors(up, p.fwd), up, p.fwd); r.quaternion.setFromRotationMatrix(mtx);
-  prince.update(dt, Math.min(1, p.speed / 2.2), { holding: p.holding, wind: p.wind, reach: p.reach });
+  prince.update(dt, Math.min(1, p.speed / 2.2), { holding: p.holding, wind: p.wind, reach: p.reach, noSword: !C.enabled && !C.showSword, ...C.princePose() });
   r.getWorldPosition(princeWorld);
 }
 
@@ -420,16 +469,18 @@ function clearLevel() {
   G.hint = null; G.planet = null; G.cam.override = null; G.dayOverride = null; G.sunSpeed = 0; G.timeScale = 1;
   G.player.holding = false; G.player.locked = false; G.player.wind = 0; G.player.reach = 0; G.player.lift = 0;
   skyMat.uniforms.uSpace.value = 0; starField.material.uniforms.uLaugh.value = 0;
+  C.reset();
   G.setQuests([]);
 }
 G.clearLevel = clearLevel;
 
 async function runLevel(i) {
   const L = LEVELS[i]; G.levelIndex = i;
-  localStorage.setItem('lp-progress', JSON.stringify({ level: i, stars: G.stars }));
+  localStorage.setItem('lp-progress', JSON.stringify({ level: i, stars: G.stars, shards: G.shards || 0, combat: C.save() }));
   clearLevel(); G.mode = 'level';
   G.group.add(prince.root);
   L.build(G);
+  C.attachFox(true);
   G.chapter(L.chapter); audio.setMood(L.mood || 'home');
   $('hud').classList.remove('hidden');
   updatePlayer(0); snapCamera = true; updateCamera(0);
@@ -451,6 +502,8 @@ G.travel = async (dest) => {
   const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: 0xf4ecd8, transparent: true, opacity: 0.7 }));
   lines.frustumCulled = false; grp.add(lines);
   for (let i = 0; i < 10; i++) { const b = MD.makeBird(i % 3 ? 0xf4f0e8 : 0xd8d0e8); b.root.rotation.y = Math.PI; rig.add(b.root); b.off = V3((Math.random() - 0.5) * 1.6, 0.9 + Math.random() * 0.8, (Math.random() - 0.5) * 1.2); b.ph = Math.random() * 6; birds.push(b); }
+  // the fox rides along, hugging the prince
+  const fx = C.fox.m; rig.add(fx.root); fx.root.visible = true; fx.root.position.set(0.3, -1.05, 0.15); fx.root.quaternion.identity(); fx.root.rotation.set(0.3, Math.PI - 0.4, 0); fx.root.scale.setScalar(0.85);
   hemi.intensity = 0.7; sun.intensity = 3;
   const lightDir = V3().set(0.5, 1, 0.6).normalize();
   const items = []; const SPEED = 26; const DUR = 24;
@@ -483,6 +536,7 @@ G.travel = async (dest) => {
     px = THREE.MathUtils.clamp(px + vx * dt, -6, 6); py = THREE.MathUtils.clamp(py + vy * dt, -3.5, 3.5);
     rig.position.set(px, py + Math.sin(t * 1.6) * 0.15, 0); rig.rotation.z = -vx * 0.04; rig.rotation.x = vy * 0.03;
     prince.update(dt, 0, { holding: true, wind: 1 });
+    fx.update(dt, 0.3, false, { hop: Math.sin(t * 3) * 0.03 });
     // birds & strings
     const hand = prince.hand.getWorldPosition(V3());
     birds.forEach((b, i) => {
@@ -519,6 +573,7 @@ const nextFrame = () => new Promise(r => frameResolvers.push(r));
 
 // ---------------------------------------------------------------- main loop
 let last = performance.now();
+const hudEl = $('hud');
 const titleSpin = { a: 0 };
 function loop(now) {
   requestAnimationFrame(loop);
@@ -532,7 +587,7 @@ function loop(now) {
     else if (G.planet) { // title: slowly spin
       if (!G.titleSpinOff) titleSpin.a += dt * 0.12;
       G.group.rotation.y = titleSpin.a;
-      prince.update(dt, 0, { wind: 0.4 }); prince.root.getWorldPosition(princeWorld);
+      prince.update(dt, 0, { wind: 0.4, noSword: !C.showSword }); prince.root.getWorldPosition(princeWorld);
     }
     // lighting relative to player
     const up = G.mode === 'title' ? camera.up : G.player.up;
@@ -551,7 +606,13 @@ function loop(now) {
     const center = G.planet && G.planet.radius > 6 ? princeWorld : V3();
     sun.position.copy(G.sunDir).multiplyScalar(sr * 3).add(center); sun.target.position.copy(center);
   }
+  let cdt = dt; if (G.hitstop > 0) { G.hitstop -= dt; cdt = dt * 0.15; }
   for (const f of G.updaters) f(sdt, G.time);
+  C.update(cdt);
+  dust.material.uniforms.uTime.value = G.time; dust.material.uniforms.uOrigin.value.copy(princeWorld);
+  dust.material.uniforms.uOp.value = THREE.MathUtils.lerp(dust.material.uniforms.uOp.value, G.mode === 'level' ? 1 : 0, dt * 2);
+  hudEl.classList.toggle('combat', G.mode === 'level' && C.enabled);
+  hudEl.classList.toggle('talking', !!dialog || G.cam.override !== null);
   updateCamera(dt);
   updateDialog(dt); updateInteract(); updateHint(); updateMarkers(dt); updateBursts(dt);
   for (let i = G.waiters.length - 1; i >= 0; i--) if (G.waiters[i].pred()) { const w = G.waiters[i]; G.waiters.splice(i, 1); w.r(); }
@@ -571,6 +632,7 @@ async function showTitle() {
   const v = MD.makeVolcano(true, 0.7); MD.placeOn(pl, v.root, MD.sph(30, 120)); G.group.add(v.root); G.onUpdate(dt => v.update(dt));
   const rose = MD.makeRose(); rose.dome.visible = true; MD.placeOn(pl, rose.root, MD.sph(55, -40)); G.group.add(rose.root); G.onUpdate(dt => rose.update(dt));
   MD.placeOn(pl, prince.root, MD.sph(80, 20), -0.02, 0.4); G.group.add(prince.root);
+  const fx = C.fox.m; fx.root.visible = true; MD.placeOn(pl, fx.root, MD.sph(72, 42), -0.02, -0.6); G.group.add(fx.root); G.onUpdate(dt => fx.update(dt, 0, true));
   G.sunDir.set(1, 0.2, 0.6).normalize();
   G.cam.override = { pos: V3(0, 1.6, 7.6), look: V3(0, 1.4, 0), up: UP };
   snapCamera = true;
@@ -590,8 +652,9 @@ async function story() {
   await G.fade(1, '#000', 1000);
   G.group.rotation.set(0, 0, 0);
   G.stars = start.stars || 0; $('starCount').textContent = G.stars;
+  C.load(start.combat); G.shards = start.shards || 0;
   if (start.level === 0) {
-    await G.narrate(['很久很久以前，有一個住在小行星上的小王子。', '那顆星球只比一棟房子大一點點，名叫 B612。']);
+    await G.narrate(['很久很久以前，有一個住在小行星上的小王子，和他最好的朋友——一隻小狐狸。', '有一天，一道「遺忘之影」掠過星空，把它碰到的星星和星球都染成了灰色。', '被遺忘的東西，會變成怪物。']);
   }
   for (let i = start.level; i < LEVELS.length; i++) {
     await runLevel(i);
@@ -601,7 +664,7 @@ async function story() {
   await playEnding(G);
   $('hud').classList.add('hidden');
   localStorage.removeItem('lp-progress');
-  $('endText').innerHTML = `你在旅途中收集了 <b style="color:#f2c84b">${G.stars}</b> 顆星星。<br>「當你在夜裡仰望星空，因為我住在其中一顆星星上，<br>因為我在其中一顆星星上笑著，所以對你來說，就好像所有的星星都在笑。」`;
+  $('endText').innerHTML = `等級 <b style="color:#f2c84b">${C.lvl}</b> · 擊退 <b style="color:#f2c84b">${C.kills}</b> 隻被遺忘的怪物 · 收集 <b style="color:#f2c84b">${G.stars}</b> 顆星星。<br>「當你在夜裡仰望星空，因為我住在其中一顆星星上，<br>因為我在其中一顆星星上笑著，所以對你來說，就好像所有的星星都在笑。」`;
   $('ending').classList.remove('hidden');
   $('againBtn').onclick = () => location.reload();
 }
