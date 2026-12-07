@@ -13,10 +13,26 @@ const $ = id => document.getElementById(id);
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const UP = new THREE.Vector3(0, 1, 0);
 
+// save slot: storage can be blocked inside sandboxed frames, so never let it throw
+const store = (() => {
+  let mem = null;
+  const ls = () => { try { return window.localStorage; } catch { return null; } };
+  return {
+    get() { try { return JSON.parse(ls()?.getItem('lp-progress') || mem || 'null'); } catch { return null; } },
+    set(v) { mem = v; try { ls()?.setItem('lp-progress', v); } catch { } },
+    clear() { mem = null; try { ls()?.removeItem('lp-progress'); } catch { } },
+  };
+})();
+
 // ---------------------------------------------------------------- renderer
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 2, powerPreference: 'high-performance' }); }
+catch (e) {
+  $('loading').innerHTML = '這個瀏覽器無法啟用 3D（WebGL）。<br>請改用最新版的 Chrome、Edge 或 Safari，或在新分頁開啟。';
+  throw e;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -92,7 +108,7 @@ const hemi = new THREE.HemisphereLight(0xfff4e0, 0x4a4070, 0.6); scene.add(hemi)
 const sun = new THREE.DirectionalLight(0xfff0d8, 3.2); sun.castShadow = true;
 // cool rim light from behind the subject (relative to camera) for that animated-film edge glow
 const rim = new THREE.DirectionalLight(0x9ac8ff, 1.6); scene.add(rim); scene.add(rim.target);
-sun.shadow.mapSize.setScalar(innerWidth > 900 ? 4096 : 2048); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
+sun.shadow.mapSize.setScalar(innerWidth > 900 ? 2048 : 1024); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
 scene.add(sun); scene.add(sun.target);
 
 // ---------------------------------------------------------------- audio & state
@@ -243,12 +259,19 @@ function updateDialog(dt) {
 dEl.addEventListener('click', () => advanceDialog());
 G.say = async (name, ...lines) => { for (const l of lines) await openDialog(name, l); };
 G.choose = (name, text, opts) => openDialog(name, text, opts);
+let narrSkip = false, narrating = false;
+addEventListener('pointerdown', () => { if (narrating) narrSkip = true; });
+addEventListener('keydown', e => { if (narrating && ['KeyE', 'Space', 'Enter', 'KeyJ'].includes(e.code)) narrSkip = true; });
 G.narrate = async (lines, hold = 2.6) => {
+  narrating = true;
   const p = $('narration').querySelector('p');
   for (const l of lines) {
-    p.textContent = l; p.style.opacity = 1; await G.wait(hold + l.length * 0.045);
-    p.style.opacity = 0; await G.wait(1.1);
+    p.textContent = l; p.style.opacity = 1; narrSkip = false;
+    const until = performance.now() + (hold + l.length * 0.045) * 1000;
+    while (performance.now() < until && !narrSkip) await G.wait(0.05);
+    p.style.opacity = 0; await G.wait(narrSkip ? 0.4 : 1.1);
   }
+  narrating = false;
 };
 G.busy = () => !!dialog;
 
@@ -476,7 +499,7 @@ G.clearLevel = clearLevel;
 
 async function runLevel(i) {
   const L = LEVELS[i]; G.levelIndex = i;
-  localStorage.setItem('lp-progress', JSON.stringify({ level: i, stars: G.stars, shards: G.shards || 0, combat: C.save() }));
+  store.set(JSON.stringify({ level: i, stars: G.stars, shards: G.shards || 0, combat: C.save() }));
   clearLevel(); G.mode = 'level';
   G.group.add(prince.root);
   L.build(G);
@@ -637,7 +660,7 @@ async function showTitle() {
   G.cam.override = { pos: V3(0, 1.6, 7.6), look: V3(0, 1.4, 0), up: UP };
   snapCamera = true;
   $('loading').classList.add('hidden'); $('title').classList.remove('hidden');
-  const saved = JSON.parse(localStorage.getItem('lp-progress') || 'null');
+  const saved = store.get();
   if (saved && saved.level > 0 && saved.level < LEVELS.length) $('continueBtn').classList.remove('hidden');
   return new Promise(res => {
     $('startBtn').onclick = () => res({ level: 0, stars: 0 });
@@ -663,7 +686,7 @@ async function story() {
   }
   await playEnding(G);
   $('hud').classList.add('hidden');
-  localStorage.removeItem('lp-progress');
+  store.clear();
   $('endText').innerHTML = `等級 <b style="color:#f2c84b">${C.lvl}</b> · 擊退 <b style="color:#f2c84b">${C.kills}</b> 隻被遺忘的怪物 · 收集 <b style="color:#f2c84b">${G.stars}</b> 顆星星。<br>「當你在夜裡仰望星空，因為我住在其中一顆星星上，<br>因為我在其中一顆星星上笑著，所以對你來說，就好像所有的星星都在笑。」`;
   $('ending').classList.remove('hidden');
   $('againBtn').onclick = () => location.reload();
