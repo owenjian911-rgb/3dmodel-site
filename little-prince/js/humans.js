@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { mat, starGeo } from './models.js';
 import { furMesh, mix, rgb, vnoise, taperTube } from './fur.js';
+import { sphere, ellipsoid, capsule, smin, smax, chain, bez, boundedChain, sdfGeometry, paintGeometry } from './sdf.js';
 
 const at = (o, x, y, z) => { o.position.set(x, y, z); return o; };
 const sc = (o, x, y, z) => { o.scale.set(x, y, z); return o; };
@@ -131,6 +132,94 @@ function lock(R, dir, swoop, len, r0, matl) {
   return M(g, matl);
 }
 
+// ---------- the prince's head, sculpted as one seamless distance field ----------
+const EYE_R = 0.031, EYE_X = 0.047, EYE_Y = 0.0, EYE_Z = 0.083;
+let princeGeoCache = null;
+function princeHeadGeos() {
+  if (princeGeoCache) return princeGeoCache;
+  const mouth = bez([-0.034, -0.05, 0.098], [0.0, -0.088, 0.124], [0.037, -0.046, 0.097], 0.0042, 0.0042, 12);
+  const mouthC = boundedChain(mouth, 0.002);
+  const face = p => {
+    let d = ellipsoid(p, [0, 0.03, -0.012], [0.117, 0.122, 0.12]);                 // cranium
+    d = smin(d, ellipsoid(p, [0, -0.035, 0.028], [0.095, 0.082, 0.088]), 0.05);      // lower face
+    for (const s of [-1, 1]) d = smin(d, sphere(p, [s * 0.052, -0.042, 0.06], 0.046), 0.035); // round cheeks
+    d = smin(d, ellipsoid(p, [0, -0.092, 0.058], [0.034, 0.026, 0.028]), 0.04);     // little chin
+    d = smin(d, capsule(p, [0, -0.002, 0.108], [0, -0.024, 0.12], 0.006, 0.012), 0.022); // nose bridge to tip
+    d = smin(d, ellipsoid(p, [0, -0.025, 0.12], [0.013, 0.011, 0.011]), 0.012);   // button nose
+    for (const s of [-1, 1]) {
+      // ears with a carved bowl
+      let ear = ellipsoid(p, [s * 0.114, -0.014, -0.004], [0.015, 0.031, 0.022]);
+      ear = smax(ear, -ellipsoid(p, [s * 0.124, -0.012, 0.0], [0.007, 0.02, 0.012]), 0.006);
+      d = smin(d, ear, 0.014);
+      // eye sockets: the eyeballs sit into the face, the lids sculpt over them
+      d = smax(d, -ellipsoid(p, [s * EYE_X, EYE_Y, EYE_Z + 0.004], [EYE_R * 1.08, EYE_R * 1.2, EYE_R * 1.05]), 0.012);
+      // soft brow ridge
+      d = smin(d, capsule(p, [s * 0.022, 0.04, 0.107], [s * 0.074, 0.036, 0.09], 0.006, 0.005), 0.02);
+    }
+    d = smax(d, -mouthC(p, -d, 0.006), 0.006);                                     // smile crease
+    for (const s of [-1, 1]) d = smax(d, -sphere(p, [s * 0.036, -0.05, 0.1], 0.0035), 0.006); // dimples at the corners
+    d = smin(d, capsule(p, [0, -0.07, -0.02], [0, -0.21, -0.02], 0.042, 0.044), 0.04); // neck
+    return d;
+  };
+  const skin = sdfGeometry(face, [-0.15, -0.215, -0.15], [0.15, 0.165, 0.15], 0.0034);
+  const mouthDist = P => { let m = 1; for (let i = 0; i < mouth.length - 1; i++) m = Math.min(m, capsule(P, mouth[i], mouth[i + 1], 0, 0)); return m; };
+  const base = rgb(0xf4c9aa), blushC = rgb(0xf09a88), lip = rgb(0xb8524c), deep = rgb(0xd89a84);
+  paintGeometry(skin, P => {
+    let c = base.clone();
+    for (const s of [-1, 1]) { const b = Math.hypot(P.x - s * 0.06, (P.y + 0.045) * 1.4, P.z - 0.085); c = mix(c, blushC, Math.max(0, 1 - b / 0.035) * 0.55); }
+    c = mix(c, blushC, Math.max(0, 1 - Math.hypot(P.x, P.y + 0.026, P.z - 0.13) / 0.02) * 0.3);   // warm nose tip
+    if (Math.abs(P.x) > 0.105) c = mix(c, deep, 0.35);                                           // warmer ears
+    c = mix(c, lip, Math.max(0, 1 - mouthDist(P) / 0.0062));
+    return c;
+  });
+  // hair: a sculpted cap and big, flowing lock masses with a signature swoop
+  const L = [];
+  const lk = (a, b, c, r0, r1) => L.push(bez(a, b, c, r0, r1, 7));
+  // crown swirl: locks start inside the cap and sweep out and back from a whorl
+  lk([0.0, 0.13, 0.0], [0.08, 0.15, -0.03], [0.125, 0.105, -0.085], 0.03, 0.004);
+  lk([0.0, 0.13, -0.02], [-0.07, 0.148, -0.06], [-0.12, 0.095, -0.11], 0.03, 0.004);
+  lk([0.0, 0.13, -0.03], [0.03, 0.14, -0.12], [0.045, 0.06, -0.16], 0.03, 0.004);
+  lk([0.0, 0.13, -0.03], [-0.035, 0.132, -0.13], [-0.05, 0.05, -0.155], 0.03, 0.004);
+  // the signature upswept tuft
+  lk([0.0, 0.13, 0.03], [0.015, 0.2, 0.01], [0.065, 0.215, -0.045], 0.022, 0.002);
+  // fringe: chunky locks falling across the forehead, sweeping to one side
+  lk([-0.05, 0.12, 0.05], [-0.03, 0.115, 0.13], [0.04, 0.065, 0.124], 0.028, 0.003);
+  lk([0.0, 0.12, 0.05], [0.04, 0.11, 0.13], [0.088, 0.05, 0.102], 0.027, 0.003);
+  lk([0.04, 0.12, 0.03], [0.1, 0.1, 0.09], [0.118, 0.03, 0.058], 0.026, 0.003);
+  lk([-0.07, 0.1, 0.04], [-0.105, 0.08, 0.1], [-0.08, 0.035, 0.112], 0.024, 0.003);
+  // sides over the ears
+  for (const s of [-1, 1]) {
+    lk([s * 0.08, 0.09, 0.02], [s * 0.128, 0.05, 0.045], [s * 0.118, -0.015, 0.06], 0.024, 0.003);
+    lk([s * 0.08, 0.08, -0.05], [s * 0.132, 0.03, -0.05], [s * 0.118, -0.04, -0.035], 0.026, 0.003);
+    lk([s * 0.06, 0.07, -0.09], [s * 0.115, 0.02, -0.12], [s * 0.09, -0.06, -0.1], 0.026, 0.003);
+    lk([s * 0.02, 0.07, -0.11], [s * 0.05, 0.01, -0.16], [s * 0.04, -0.07, -0.125], 0.026, 0.003);
+  }
+  const LC = L.map(pts => boundedChain(pts, 0.008));
+  const hairF = p => {
+    // the cap hugs the skull, with a hairline that sits high on the forehead and low at the nape
+    let d = ellipsoid(p, [0, 0.035, -0.016], [0.126, 0.134, 0.13]);
+    const line = p.y - (-0.03 + 0.62 * p.z + 0.25 * p.z * p.z * 10);
+    d = smax(d, -line, 0.02);
+    for (const c of LC) d = smin(d, c(p, d, 0.02), 0.02);
+    if (d > 0.006) return d;
+    const fp = Math.min(ellipsoid(p, [0, 0.03, -0.012], [0.117, 0.122, 0.12]), ellipsoid(p, [0, -0.035, 0.03], [0.1, 0.085, 0.092]));
+    return smax(d, -(fp + 0.001), 0.004);   // never inside the face
+  };
+  const hair = sdfGeometry(hairF, [-0.165, -0.11, -0.185], [0.165, 0.24, 0.17], 0.0042);
+  const h1 = rgb(0xf6cf68), h2 = rgb(0xc98a2e), h3 = rgb(0xfde7a0);
+  paintGeometry(hair, (P, N) => {
+    const r = Math.hypot(P.x, P.y - 0.035, P.z + 0.016);
+    const out = Math.max(0, Math.min(1, (r - 0.125) / 0.05));        // lock tips lighter
+    let c = mix(h2, h1, 0.35 + out * 0.65);
+    c = mix(c, h3, Math.max(0, N.y) * 0.25 + out * 0.15);           // sun-kissed top
+    return mix(c, h2, (1 - vnoise(P.x * 40, P.y * 40, P.z * 40)) * 0.12);
+  });
+  // eyebrows: a small sculpted arch
+  const brow = sdfGeometry(p => chain(p, bez([0.024 - 0.047, 0.0, 0.112 - 0.002], [0.05 - 0.047, 0.008, 0.107], [0.074 - 0.047, -0.004, 0.094], 0.0055, 0.0028, 6), 0.002), [-0.04, -0.02, 0.08], [0.04, 0.025, 0.125], 0.0018);
+  princeGeoCache = { skin, hair, brow };
+  return princeGeoCache;
+}
+
 // ---------- the little prince: a storybook hero ----------
 export function makePrince() {
   const root = new THREE.Group();
@@ -188,42 +277,17 @@ export function makePrince() {
   // ---- head: big, appealing proportions; large expressive eyes; sculpted golden hair ----
   const head = at(new THREE.Group(), 0, 1.13, 0.01); body.add(head);
   const H = new THREE.Group(); head.add(H);
-  const sk = mat(SKIN, 'skin', { roughness: 0.45, sheen: 0.6, sheenColor: new THREE.Color(0xffa08a), sheenRoughness: 0.4 });
-  sk.normalScale.set(0.04, 0.04);
-  H.add(at(sc(M(S(0.13, 48, 36), sk), 0.93, 1, 0.95), 0, 0.02, -0.01));
-  H.add(at(sc(M(S(0.1, 40, 30), sk), 0.86, 0.8, 0.86), 0, -0.05, 0.024));
-  H.add(at(sc(M(S(0.04, 24, 16), sk), 1, 0.8, 0.85), 0, -0.112, 0.05));
-  const blush = mat(0xf4b9a2, 'skin', { roughness: 0.5 }); blush.normalScale.set(0.03, 0.03);
-  [-1, 1].forEach(s => H.add(at(sc(M(S(0.026, 20, 14), blush, false), 1, 0.65, 0.35), s * 0.066, -0.045, 0.08)));
-  H.add(at(sc(M(S(0.017, 20, 14), sk), 1.1, 0.9, 1.05), 0, -0.028, 0.124));                   // button nose
-  [-1, 1].forEach(s => H.add(at(sc(M(S(0.03, 18, 12), sk), 0.42, 1, 0.72), s * 0.118, -0.012, 0.0)));
-  // a warm, slightly lopsided smile
-  const smile = M(new THREE.TorusGeometry(0.024, 0.0038, 8, 24, 2.1), mat(0x9a3c3a, 'skin'), false);
-  smile.rotation.z = Math.PI + (Math.PI - 2.1) / 2 + 0.08; at(smile, 0.003, -0.058, 0.116); smile.rotation.x = -0.25; H.add(smile);
-  const eyes = [-1, 1].map(s => { const e = heroEye(0.03, 0x3a8ad8, sk); at(e.g, s * 0.049, 0.008, 0.088); e.g.rotation.y = s * 0.12; H.add(e.g); return e; });
-  const browMat = mat(0xc8902e, 'hair');
-  const brows = [-1, 1].map(s => { const b = M(new THREE.TorusGeometry(0.032, 0.0045, 6, 18, 1.5), browMat, false); b.rotation.z = Math.PI / 2 - 0.75 + s * 0.12; at(b, s * 0.05, 0.022, 0.112); H.add(b); return b; });
-  H.add(at(M(new THREE.CylinderGeometry(0.04, 0.046, 0.09, 20), sk), 0, -0.15, -0.012));
-  // hair: a solid sculpted cap plus swooping locks; two tones for depth
-  const hm1 = mat(HAIR, 'hair'), hm2 = mat(HAIR2, 'hair');
-  const capG = new THREE.SphereGeometry(0.136, 44, 30, 0, Math.PI * 2, 0, 1.55); capG.rotateX(-0.5);
-  H.add(at(M(capG, hm2), 0, 0.03, -0.012));
-  const R = 0.135, V = (x, y, z) => new THREE.Vector3(x, y, z), ctr = V(0, 0.03, -0.012);
-  const locks = [
-    // crown: tousled, sweeping up and to his right with the signature swoop
-    [V(0, 1, 0.25), V(0.75, 0.25, -0.35), 0.15, 0.046], [V(0.25, 1, 0), V(0.8, 0.1, -0.45), 0.14, 0.044], [V(-0.3, 1, 0.15), V(0.65, 0.3, -0.3), 0.15, 0.044],
-    [V(0, 0.9, -0.4), V(0.2, -0.1, -0.9), 0.14, 0.046], [V(-0.35, 0.9, -0.3), V(-0.5, -0.1, -0.8), 0.13, 0.042], [V(0.4, 0.9, -0.3), V(0.6, -0.15, -0.7), 0.12, 0.04],
-    [V(-0.15, 1, -0.1), V(0.3, 0.2, -0.9), 0.14, 0.044], [V(-0.5, 0.85, 0.2), V(-0.3, 0.1, -0.9), 0.12, 0.04],
-    // fringe across the forehead
-    [V(-0.2, 0.75, 0.65), V(0.55, -0.2, 0.35), 0.13, 0.032], [V(0.05, 0.8, 0.6), V(0.6, -0.35, 0.3), 0.12, 0.03], [V(0.3, 0.75, 0.55), V(0.6, -0.5, 0.2), 0.1, 0.026], [V(-0.45, 0.7, 0.5), V(0.2, -0.5, 0.4), 0.1, 0.026],
-    // sides over the ears and the back of the neck
-    [V(-0.85, 0.35, 0.1), V(-0.2, -0.8, 0.1), 0.1, 0.03], [V(0.85, 0.35, 0.05), V(0.25, -0.8, 0.1), 0.1, 0.03],
-    [V(-0.7, 0.4, -0.5), V(-0.2, -0.7, -0.3), 0.11, 0.032], [V(0.7, 0.4, -0.5), V(0.25, -0.7, -0.3), 0.11, 0.032],
-    [V(0, 0.4, -0.95), V(0, -0.8, -0.3), 0.11, 0.036], [V(-0.4, 0.3, -0.85), V(-0.1, -0.8, -0.3), 0.1, 0.032], [V(0.4, 0.3, -0.85), V(0.15, -0.8, -0.3), 0.1, 0.032],
-    // a couple of playful flyaways
-    [V(0.1, 1, 0.1), V(0.2, 0.9, -0.3), 0.07, 0.016], [V(0.5, 0.9, 0.2), V(0.8, 0.5, 0.1), 0.06, 0.014],
-  ];
-  locks.forEach(([d, sw, len, r0], i) => { const l = lock(R, d, sw.normalize(), len, r0, i % 3 ? hm1 : hm2); l.position.copy(ctr); H.add(l); });
+  const sk = mat(SKIN, 'skin', { roughness: 0.42, sheen: 0.5, sheenColor: new THREE.Color(0xff9a80), sheenRoughness: 0.45, vertexColors: true, color: 0xffffff });
+  sk.normalScale.set(0.025, 0.025);
+  const lidM = mat(SKIN, 'skin', { roughness: 0.45 }); lidM.normalScale.set(0.02, 0.02);
+  const PG = princeHeadGeos();
+  H.add(M(PG.skin, sk));
+  const hairM = mat(0xffffff, 'hair', { vertexColors: true, roughness: 0.42, sheen: 0.7, sheenColor: new THREE.Color(0xfff0b0), sheenRoughness: 0.3 });
+  hairM.normalScale.set(0.12, 0.12);
+  H.add(M(PG.hair, hairM));
+  const eyes = [-1, 1].map(s => { const e = heroEye(EYE_R, 0x3a8ad8, lidM, { tall: 1.1 }); at(e.g, s * EYE_X, EYE_Y, EYE_Z); e.g.rotation.y = s * 0.07; H.add(e.g); e.setRest(-0.62); return e; });
+  const browMat = mat(0xb87a2a, 'hair', { side: THREE.DoubleSide });
+  const brows = [-1, 1].map(s => { const b = M(PG.brow, browMat, false); b.scale.x = s; at(b, s * EYE_X, EYE_Y + 0.045, 0); H.add(b); return b; });
   // high collar and the fluttering golden scarf
   const collar = at(M(new THREE.CylinderGeometry(0.058, 0.07, 0.05, 20, 1, true), mat(CREAM, 'cloth', { side: THREE.DoubleSide })), 0, 0.975, 0); body.add(collar);
   const N = 14, sGeo = new THREE.BufferGeometry(), sPos = new Float32Array((N + 1) * 2 * 3), idx = [];
@@ -242,7 +306,7 @@ export function makePrince() {
     // expressive brows: determined in combat, soft otherwise
     const fierce = extra.swing != null || extra.cast || extra.dash ? 1 : 0, sad = extra.hurt ? 1 : 0;
     look = THREE.MathUtils.lerp(look, fierce - sad, Math.min(1, dt * 8));
-    brows.forEach((b, i) => { const s = i ? 1 : -1; b.rotation.z = Math.PI / 2 - 0.75 + s * (0.12 - look * 0.28); b.position.y = 0.022 - Math.abs(look) * 0.004; });
+    brows.forEach((b, i) => { const s = i ? 1 : -1; b.rotation.z = s * look * 0.22; b.position.y = EYE_Y + 0.045 - Math.abs(look) * 0.005 - sad * 0.002; });
     const sw = Math.sin(phase) * 0.6 * speed01;
     legs[0].rotation.x = sw; legs[1].rotation.x = -sw;
     arms[1].rotation.z = 0.12; body.rotation.y = 0;

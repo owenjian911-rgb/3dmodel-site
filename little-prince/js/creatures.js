@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { furMesh, rgb, mix, smooth, vnoise, taperTube } from './fur.js';
 import { heroEye } from './humans.js';
+import * as SD from './sdf.js';
 
 const at = (o, x, y, z) => { o.position.set(x, y, z); return o; };
 const sphere = (r, sx = 1, sy = 1, sz = 1, w = 40, h = 30) => { const g = new THREE.SphereGeometry(r, w, h); g.scale(sx, sy, sz); return g; };
@@ -37,13 +38,12 @@ export function makeFox() {
   const orange = p => mix(OR, vnoise(p.x * 26, p.y * 26, p.z * 26) > 0.5 ? OR3 : OR2, vnoise(p.x * 12 + 5, p.y * 12, p.z * 12) * 0.6);
   const cream = p => mix(CR, CR2, vnoise(p.x * 30, p.y * 30, p.z * 30));
 
-  // torso: slim and elegant, cream underside
-  const tg = sphere(0.08, 0.86, 0.95, 1.85); tg.translate(0, 0.31, -0.03);
-  body.add(furMesh(tg, (p, n) => [mix(orange(p), cream(p), smooth(-0.3, -0.7, n.y)), 1], { len: 0.022, density: 340, comb: [0, 0.1, -1.4], droop: 0.3, shells: 18 }));
-  // fluffy chest bib
-  const bg = sphere(0.062, 1, 1.15, 0.9); bg.translate(0, 0.38, 0.1);
-  body.add(furMesh(bg, (p, n) => [mix(orange(p), cream(p), smooth(0.25, 0.7, n.z) * smooth(0.5, 0.0, n.y)), 0.9], { len: 0.026, density: 320, comb: [0, -0.6, 0.3], droop: 0.5, shells: 18 }));
-
+  // torso, chest and neck sculpted as one seamless form, then furred
+  const FG = foxGeos();
+  body.add(furMesh(FG.body, (p, n) => {
+    const chest = SD.smooth01((p.z - 0.04) / 0.08) * SD.smooth01((0.47 - p.y) / 0.1) * SD.smooth01((n.z + 0.2) / 0.6);
+    return [mix(mix(orange(p), cream(p), SD.smooth01((-n.y - 0.3) / 0.4)), cream(p), chest), 0.9 + chest * 0.3];
+  }, { len: 0.019, density: 520, comb: [0, 0.1, -1.4], droop: 0.3, shells: 18 }));
   // slender legs, dark socks, little paws
   const legs = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([sx, sz]) => {
     const l = at(new THREE.Group(), sx * 0.042, 0.29, sz * 0.11 - 0.03);
@@ -56,40 +56,26 @@ export function makeFox() {
 
   // head: big and round for appeal
   const head = at(new THREE.Group(), 0, 0.5, 0.2); body.add(head);
-  const hg = sphere(0.082, 1.08, 0.96, 1);
-  head.add(furMesh(hg, (p, n) => {
-    const low = smooth(-0.25, -0.65, n.y) * smooth(0.1, 0.5, n.z);
-    return [mix(orange(p), cream(p), low + smooth(0.6, 0.92, Math.abs(n.x)) * smooth(-0.15, -0.5, n.y) * 0.8), 0.75];
-  }, { len: 0.014, density: 560, comb: [0, 0.2, -1], droop: 0.1, shells: 14 }));
-  // muzzle: short, softly upturned, cream
-  const mg = new THREE.ConeGeometry(0.04, 0.09, 24, 4); mg.rotateX(Math.PI / 2); mg.scale(1, 0.72, 1); mg.translate(0, -0.024, 0.098);
-  head.add(furMesh(mg, (p, n) => [mix(cream(p), orange(p), smooth(0.2, 0.8, n.y) * 0.8), 0.5], { len: 0.007, density: 700, comb: [0, 0, -1], droop: 0, shells: 8 }));
-  const nose = new THREE.Mesh(sphere(0.012, 1.3, 0.85, 1, 20, 14), new THREE.MeshPhysicalMaterial({ color: 0x120c0a, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1 }));
-  at(nose, 0, -0.016, 0.142); head.add(nose);
-  const smirk = new THREE.Mesh(new THREE.TorusGeometry(0.012, 0.0022, 6, 16, 1.9), new THREE.MeshStandardMaterial({ color: 0x2a1410, roughness: 0.5 }));
-  smirk.rotation.set(-0.5, 0.15, Math.PI + 0.62 + 0.18); at(smirk, 0.003, -0.037, 0.106); head.add(smirk);
-  // cheek ruffs sweeping back
-  [-1, 1].forEach(s => [0, 1].forEach(k => {
-    const cg = new THREE.ConeGeometry(0.022 - k * 0.005, 0.05 - k * 0.01, 14); cg.translate(0, 0.022, 0);
-    const c = furMesh(cg, p => [mix(cream(p), orange(p), 0.25), 0.6], { len: 0.01, density: 600, comb: [0, 0.5, 0], droop: 0.3, shells: 10 });
-    at(c, s * (0.072 + k * 0.004), -0.045 - k * 0.018, -0.01 - k * 0.012); c.rotation.set(0.9, 0, -s * (2.2 + k * 0.25)); head.add(c);
-  }));
+  head.add(furMesh(FG.head, (p, n) => {
+    const muzzle = SD.smooth01((p.z - 0.07) / 0.03) * SD.smooth01((0.0 - p.y) / 0.02) + SD.smooth01((-n.y - 0.2) / 0.4) * SD.smooth01((p.z + 0.01) / 0.04);
+    const cheek = SD.smooth01((Math.abs(p.x) - 0.06) / 0.03) * SD.smooth01((-p.y - 0.02) / 0.03);
+    const earIn = p.y > 0.075 && n.z > 0.6 ? SD.smooth01((0.15 - p.y) / 0.02) : 0;
+    const tip = SD.smooth01((p.y - 0.14) / 0.015);
+    let c = mix(orange(p), cream(p), Math.min(1, muzzle + cheek + earIn * 0.8));
+    c = mix(c, DK, tip);
+    const l = 0.5 + cheek * 0.9 + SD.smooth01((p.y - 0.06) / 0.04) * 0.1 - SD.smooth01((p.z - 0.1) / 0.03) * 0.25;
+    return [c, l];
+  }, { len: 0.016, density: 560, comb: [0, 0.15, -1], droop: 0.15, shells: 14 }));
+  const nose = new THREE.Mesh(sphere(0.0115, 1.3, 0.85, 1, 20, 14), new THREE.MeshPhysicalMaterial({ color: 0x120c0a, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1 }));
+  at(nose, 0, -0.012, 0.142); head.add(nose);
   // big expressive eyes with fur-coloured lids, and mobile brows
-  const lidMat = new THREE.MeshStandardMaterial({ color: 0xd8641f, roughness: 0.85 });
-  const eyes = [-1, 1].map(s => { const e = heroEye(0.025, 0x86b03a, lidMat, { lashes: 2, tall: 1.18 }); e.setRest(-0.45); at(e.g, s * 0.041, 0.02, 0.061); e.g.rotation.y = s * 0.38; head.add(e.g); return e; });
-  const browMat = new THREE.MeshStandardMaterial({ color: 0xa8401a, roughness: 0.8 });
-  const brows = [-1, 1].map(s => { const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.0055, 0.03, 4, 8), browMat); b.rotation.set(0, s * 0.4, Math.PI / 2 + s * 0.25); at(b, s * 0.041, 0.048, 0.068); head.add(b); return b; });
-  // huge ears with dark tips and cream insides
-  [-1, 1].forEach(s => {
-    const eg = new THREE.ConeGeometry(0.046, 0.13, 18); eg.scale(1, 1, 0.5);
-    const ear = furMesh(eg, (p, n) => [p.y > 0.042 ? DK : (n.z > 0.55 && p.y < 0.03 ? mix(cream(p), orange(p), 0.3) : orange(p)), 0.6], { len: 0.01, density: 620, comb: [0, 0.5, 0], droop: 0, shells: 10 });
-    at(ear, s * 0.048, 0.088, -0.018); ear.rotation.set(-0.1, 0, -s * 0.32); head.add(ear);
-  });
-
+  const lidMat = new THREE.MeshStandardMaterial({ color: 0xc8581c, roughness: 0.95 });
+  const eyes = [-1, 1].map(s => { const e = heroEye(0.025, 0x86b03a, lidMat, { lashes: 2, tall: 1.18 }); e.setRest(-0.5); at(e.g, s * FE.x, FE.y, FE.z); e.g.rotation.y = s * 0.32; head.add(e.g); return e; });
+  const browMat = new THREE.MeshStandardMaterial({ color: 0x6a2610, roughness: 0.9 });
+  const brows = [-1, 1].map(s => { const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.0034, 0.028, 4, 8), browMat); b.rotation.set(0, s * 0.4, Math.PI / 2 + s * 0.25); at(b, s * FE.x, FE.y + 0.03, FE.z + 0.012); head.add(b); return b; });
   // the brush: enormous, bushy, curving up, cream tip
   const tail = at(new THREE.Group(), 0, 0.34, -0.17); body.add(tail);
-  const tgeo = taperTube([[0, 0, 0, 0.018], [0, -0.02, -0.12, 0.045], [0, 0.02, -0.26, 0.052], [0, 0.08, -0.36, 0.036], [0, 0.13, -0.41, 0.008]], 36, 12);
-  tail.add(furMesh(tgeo, p => [mix(orange(p), cream(p), smooth(-0.32, -0.37, p.z)), 1], { len: 0.06, density: 300, comb: [0, 0.2, -1], droop: 0.4, shells: 22 }));
+  tail.add(furMesh(FG.tail, p => [mix(orange(p), cream(p), smooth(-0.32, -0.37, p.z)), 1], { len: 0.06, density: 300, comb: [0, 0.2, -1], droop: 0.4, shells: 22 }));
   const fire = new THREE.Object3D(); fire.position.set(0, 0.14, -0.43); tail.add(fire);
   const glowMat = new THREE.SpriteMaterial({ map: glowTex(), color: 0xffa050, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
   const glow = new THREE.Sprite(glowMat); glow.scale.setScalar(0.3); fire.add(glow);
@@ -101,7 +87,7 @@ export function makeFox() {
     eyes.forEach(e => e.blink(k));
     // brows: eager while pouncing or casting, relaxed and a little sly otherwise
     mood = THREE.MathUtils.lerp(mood, extra.pounce || extra.cast ? 1 : 0, Math.min(1, dt * 8));
-    brows.forEach((b, i) => { const s = i ? 1 : -1; b.rotation.z = Math.PI / 2 + s * (0.25 - mood * 0.45) + (i ? Math.sin(t * 0.7) * 0.08 : 0); b.position.y = 0.048 + (1 - mood) * 0.004; });
+    brows.forEach((b, i) => { const s = i ? 1 : -1; b.rotation.z = Math.PI / 2 + s * (0.25 - mood * 0.45) + (i ? Math.sin(t * 0.7) * 0.08 : 0); b.position.y = FE.y + 0.03 + (1 - mood) * 0.004; });
     const sw = Math.sin(phase) * 0.6 * speed01;
     legs[0].rotation.x = sw; legs[3].rotation.x = sw; legs[1].rotation.x = -sw; legs[2].rotation.x = -sw;
     tail.rotation.y = Math.sin(t * (sitting ? 1.6 : 3.5)) * 0.3; tail.rotation.x = sitting ? 0.35 : 0.1 + speed01 * 0.2;
@@ -115,6 +101,47 @@ export function makeFox() {
     glow.scale.setScalar(0.25 + g * 0.6); glowMat.opacity = g * 0.85;
   }
   return { root, update, head, tailTip: fire };
+}
+
+// ---------- the fox's sculpted forms (distance fields, meshed once) ----------
+const FE = { x: 0.04, y: 0.018, z: 0.052, r: 0.025 };
+let foxCache = null;
+function foxGeos() {
+  if (foxCache) return foxCache;
+  const { sphere: sp, ellipsoid: el, capsule: cap, smin, smax, chain, bez, sdfGeometry } = SD;
+  // flattened round cone (for ears): squash the z axis around the cone's axis
+  const flatCone = (p, a, b, ra, rb, f) => { const q = { x: p.x, y: p.y, z: a[2] + (p.z - a[2]) * f }; return cap(q, a, b, ra, rb) / f; };
+  const head = p => {
+    let d = el(p, [0, 0.008, 0], [0.078, 0.07, 0.072]);                                   // skull
+    d = smin(d, cap(p, [0, -0.008, 0.04], [0, -0.014, 0.13], 0.036, 0.012), 0.035);        // tapering muzzle
+    d = smin(d, el(p, [0, -0.036, 0.075], [0.03, 0.016, 0.04]), 0.025);                   // jaw under the muzzle
+    for (const s of [-1, 1]) {
+      d = smin(d, chain(p, bez([s * 0.045, -0.02, 0.03], [s * 0.095, -0.04, 0.0], [s * 0.118, -0.07, -0.035], 0.032, 0.004, 6), 0.01), 0.025); // cheek tufts
+      // big ears, flattened, with a carved inner bowl
+      let ear = flatCone(p, [s * 0.042, 0.055, -0.012], [s * 0.088, 0.165, -0.03], 0.036, 0.005, 2.2);
+      ear = smax(ear, -flatCone(p, [s * 0.044, 0.07, 0.004], [s * 0.086, 0.158, -0.016], 0.024, 0.002, 2.6), 0.008);
+      d = smin(d, ear, 0.02);
+      d = smax(d, -el(p, [s * FE.x, FE.y, FE.z + 0.004], [FE.r * 1.1, FE.r * 1.25, FE.r * 1.05]), 0.01);   // eye sockets
+    }
+    d = smax(d, -chain(p, bez([-0.016, -0.03, 0.115], [0.0, -0.036, 0.122], [0.024, -0.026, 0.11], 0.0028, 0.0028, 8), 0.002), 0.004); // a sly smirk
+    return d;
+  };
+  const headG = sdfGeometry(head, [-0.14, -0.11, -0.09], [0.14, 0.19, 0.16], 0.0032);
+  const bodyF = p => {
+    let d = el(p, [0, 0.31, -0.03], [0.066, 0.074, 0.145]);                               // slim torso
+    d = smin(d, el(p, [0, 0.37, 0.085], [0.058, 0.072, 0.058]), 0.05);                    // chest
+    d = smin(d, cap(p, [0, 0.38, 0.11], [0, 0.48, 0.19], 0.05, 0.045), 0.04);              // neck
+    for (const s of [-1, 1]) {
+      d = smin(d, sp(p, [s * 0.034, 0.3, -0.11], 0.05), 0.04);                           // haunches
+      d = smin(d, sp(p, [s * 0.034, 0.32, 0.08], 0.042), 0.04);                          // shoulders
+    }
+    return smin(d, chain(p, bez([0, 0.4, 0.13], [0, 0.34, 0.17], [0, 0.31, 0.15], 0.04, 0.012, 5), 0.01), 0.03); // ruff on the chest
+  };
+  const bodyG = sdfGeometry(bodyF, [-0.1, 0.2, -0.2], [0.1, 0.53, 0.25], 0.0042);
+  const tailPts = [[0, 0, 0, 0.018], [0, -0.02, -0.12, 0.05], [0, 0.02, -0.25, 0.06], [0, 0.08, -0.35, 0.045], [0, 0.135, -0.41, 0.008]];
+  const tailG = sdfGeometry(p => chain(p, tailPts, 0.05), [-0.08, -0.08, -0.48], [0.08, 0.17, 0.03], 0.0045);
+  foxCache = { head: headG, body: bodyG, tail: tailG };
+  return foxCache;
 }
 
 let _glow;
