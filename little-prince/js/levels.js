@@ -76,7 +76,7 @@ function grass(G, n, seed, color = 0x7fae5a) {
 }
 
 // ---------------------------------------------------------------- ARPG helpers
-const F = '狐狸';
+const F = '狐狸', BB = '比比';
 // fight a sequence of waves; each wave is { kinds: [[kind, n], ...], at?: () => dir, opts? }
 async function battle(G, id, text, waves) {
   const C = G.combat; C.enabled = true;
@@ -103,7 +103,7 @@ async function bossFight(G, kind, dir, line) {
   G.cam.override = { pos: bp.clone().addScaledVector(up, 3.2).add(G.princePos().sub(bp).setLength(5.5)).addScaledVector(side, 1.5), look: bp.clone().addScaledVector(up, 1.2), up, speed: 2.5 };
   G.toast(`⚠ ${b.def.name} ⚠`, 2.6);
   await G.wait(2.2);
-  if (line) await G.say(...line);
+  if (line) for (const l of (Array.isArray(line[0]) ? line : [line])) await G.say(...l);
   G.cam.override = null; C.enabled = true;
   G.addQuest({ id: 'boss', text: `擊敗 ${b.def.name}` });
   await G.waitFor(() => !b.alive);
@@ -142,10 +142,10 @@ async function talkTo(G, target, label, radius = 1.5, h = 1.8) {
 // ================================================================= Chapter 1: B612
 const B612 = {
   chapter: '第一章 · 小行星 B612', mood: 'home',
-  preview: { radius: 5, colors: [0xffbe78, 0xe8884a, 0x9cc860] },
+  preview: { radius: 5, colors: [0x9a8462, 0x6a7040, 0x557a30] },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 5, colors: [0xffbe78, 0xe8884a, 0x9cc860], amp: 0.04, detail: 30, speed: 2.5 });
+    G.setPlanet({ radius: 5, colors: [0x9a8462, 0x6a7040, 0x557a30], amp: 0.04, detail: 30, speed: 2.5 });
     G.sunDir.set(0.2, 0.9, 0.4).normalize(); G.sunAxis.set(0.3, 0.1, 1).normalize(); G.sunSpeed = Math.PI * 2 / 240;
     s.volcanoes = [[sph(25, 95), true], [sph(-5, 125), true], [sph(40, 150), false]].map(([d, act], i) => {
       const v = MD.makeVolcano(act, act ? 1.15 : 0.95); G.place(v.root, d, -0.05, i); G.obstacle(d, 0.65); G.onUpdate(dt => v.update(dt)); v.dir = d; return v;
@@ -164,15 +164,18 @@ const B612 = {
   },
   async run(G) {
     const s = this.s, C = G.combat;
-    await G.say(P, '早安，我的星球！早安，狐狸！');
+    await G.say(P, '早安，我的星球！早安，狐狸！早安，比比！');
+    await G.say(BB, '汪！（比比搖著蓬蓬的尾巴，在小王子腳邊轉圈圈）');
     await G.say(F, '早安。……小王子，你看天上。那道灰色的影子又經過了。');
     await G.say(P, '星星一顆一顆變灰了……就好像被大家忘記了一樣。');
     await G.say(F, '被遺忘的東西，會變成怪物。它們已經爬到我們的星球上來了。', '拿起你的星之劍吧。別怕，我會一直在你身邊。');
+    await G.say(BB, '汪汪！（比比挺起毛茸茸的胸膛，擋在小王子前面）');
+    await G.say(P, '哈哈，比比說她要當我們的守護犬！');
     C.showSword = true; C.enabled = true;
     G.setQuests([]);
     G.toast('按 J 或滑鼠左鍵揮劍，連按可以三段連擊', 4);
     await battle(G, 'tut', '擊退爬上星球的毛毛蟲', [{ kinds: [['caterpillar', 3]], dist: 2.6 }]);
-    G.toast('按空白鍵或 Shift 衝刺，可以閃過攻擊', 3.5);
+    G.toast('按空白鍵或 Shift 衝刺，可以閃過攻擊；比比在身邊時，你受到的傷害會減少', 4);
     await G.say(F, '做得好！可是……牠們在往玫瑰那邊爬！');
     await G.say('玫瑰', '救命呀！我只有四根刺，對付不了這麼多毛毛蟲！');
     // protect the rose
@@ -183,7 +186,7 @@ const B612 = {
     const guardRose = list => list.forEach(e => { e.target = roseTarget; e.onReachTarget = attackRose; });
     const origSpawn = C.spawn;
     C.spawn = (k, d, o = {}) => { const e = origSpawn(k, d, o); if (k === 'caterpillar') guardRose([e]); return e; };
-    G.toast('按 Q 施放「星爆」，消耗能量攻擊周圍所有敵人；按 F 命令狐狸施放狐火', 4.5);
+    G.toast('Q：星爆　F：狐火連擊　R：比比的守護盾', 4.5);
     await battle(G, 'wave', '趕走所有的害蟲', [
       { kinds: [['caterpillar', 4]], at: () => s.roseDir, dist: 3.2 },
       { kinds: [['caterpillar', 3], ['baobabling', 2]], at: () => s.roseDir, dist: 3.4, toast: '猴麵包樹苗也冒出來了！' },
@@ -208,10 +211,10 @@ const B612 = {
 // ================================================================= Chapter 2: the King
 const KING = {
   chapter: '第二章 · 國王的星球', mood: 'king',
-  preview: { radius: 4, colors: [0xc08aff, 0x8a5ae0, 0xffd0ff], seed: 2 },
+  preview: { radius: 4, colors: [0x8c867c, 0x6a645a, 0x8e9070], seed: 2 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 4, colors: [0xc08aff, 0x8a5ae0, 0xffd0ff], amp: 0.04, detail: 26, seed: 2, speed: 2.4 });
+    G.setPlanet({ radius: 4, colors: [0x8c867c, 0x6a645a, 0x8e9070], amp: 0.04, detail: 26, seed: 2, speed: 2.4 });
     G.sunDir.copy(sph(5, 40)).normalize(); G.sunSpeed = 0;
     s.throne = MD.makeThrone(); G.place(s.throne, sph(25, 0), -0.03, Math.PI); G.obstacle(sph(25, 0), 0.6);
     s.king = MD.makeKing(); s.throne.add(s.king.root); s.king.root.position.set(0, 0.18, 0.05); s.king.root.scale.setScalar(1.1);
@@ -258,10 +261,10 @@ const KING = {
 // ================================================================= Chapter 3: the Lamplighter
 const LAMP = {
   chapter: '第三章 · 點燈人的星球', mood: 'lamp',
-  preview: { radius: 3.6, colors: [0x5cd8c0, 0x2fa8a0, 0xb0ffe0], seed: 4 },
+  preview: { radius: 3.6, colors: [0x4c4c48, 0x383734, 0x4a6634], seed: 4 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 3.6, colors: [0x5cd8c0, 0x2fa8a0, 0xb0ffe0], amp: 0.04, detail: 24, seed: 4, speed: 2.3 });
+    G.setPlanet({ radius: 3.6, colors: [0x4c4c48, 0x383734, 0x4a6634], amp: 0.04, detail: 24, seed: 4, speed: 2.3 });
     s.lampDir = sph(20, 0);
     G.sunDir.copy(sph(20, 0)).applyAxisAngle(V3(0, 1, 0), -0.4); G.sunAxis.set(0, 1, 0.15).normalize(); G.sunSpeed = 0;
     s.lamp = MD.makeLampPost(); G.place(s.lamp.root, s.lampDir, -0.03); G.obstacle(s.lampDir, 0.25);
@@ -334,10 +337,10 @@ const LAMP = {
 // ================================================================= Chapter 4: the Businessman
 const BIZ = {
   chapter: '第四章 · 商人的星球', mood: 'biz',
-  preview: { radius: 4.2, colors: [0x8ab0e8, 0x5a7ac0, 0xd8e4ff], seed: 6 },
+  preview: { radius: 4.2, colors: [0xa6a49e, 0x84827c, 0xc2c0b8], seed: 6 },
   build(G) {
     const s = this.s = {};
-    G.setPlanet({ radius: 4.2, colors: [0x8ab0e8, 0x5a7ac0, 0xd8e4ff], amp: 0.05, detail: 26, seed: 6, speed: 2.5 });
+    G.setPlanet({ radius: 4.2, colors: [0xa6a49e, 0x84827c, 0xc2c0b8], amp: 0.05, detail: 26, seed: 6, speed: 2.5 });
     G.sunDir.copy(sph(30, 20)); G.sunAxis.set(0.2, 1, 0).normalize(); G.sunSpeed = Math.PI * 2 / 120;
     s.desk = MD.makeDesk(); G.place(s.desk, sph(20, 0), -0.03, Math.PI); G.obstacle(sph(20, 0), 0.6);
     s.man = MD.makeBusinessman(); G.place(s.man.root, sph(26, 0), -0.03, Math.PI);
@@ -385,11 +388,11 @@ const BIZ = {
 // ================================================================= Chapter 5: Earth
 const EARTH = {
   chapter: '第五章 · 地球的沙漠', mood: 'earth',
-  preview: { radius: 9, colors: [0xffc872, 0xf09a50, 0xffe6aa], seed: 8 },
+  preview: { radius: 9, colors: [0xd2aa78, 0xb88a58, 0xe2c494], seed: 8 },
   build(G) {
     const s = this.s = {};
     const R = 14;
-    G.setPlanet({ radius: R, colors: [0xffc872, 0xf09a50, 0xffe6aa], amp: 0.025, freq: 2.4, detail: 56, seed: 8, speed: 3.6, camDist: 6.5, stripes: 60 });
+    G.setPlanet({ radius: R, colors: [0xd2aa78, 0xb88a58, 0xe2c494], amp: 0.025, freq: 2.4, detail: 56, seed: 8, speed: 3.6, camDist: 6.5, stripes: 60 });
     G.dayOverride = 0.5;
     s.spots = { start: sph(0, 0), plane: sph(9, 14), snake: sph(-5, -9), garden: sph(24, 95), well: sph(-28, -55), arena: sph(14, 50) };
     const pl = MD.makePlane(); s.plane = pl; G.place(pl.root, s.spots.plane, -0.05, 2.2); G.obstacle(s.spots.plane, 1.1);
@@ -469,7 +472,7 @@ const EARTH = {
     await G.waitFor(() => G.distTo(s.well.root) < 5 && !G.busy());
     wm.remove(); G.hint = null; G.quest('well', { done: true });
     const bossDir = s.spots.well.clone().applyAxisAngle(V3(0, 1, 0), 0.25).normalize();
-    const b = await bossFight(G, 'serpent', bossDir, ['遺忘之影', '……小王子。所有人最後都會忘記。', '大人會忘記自己曾經是孩子，你也會忘記你的玫瑰……', F, '他不會忘記的！因為我們馴服了彼此——我們要對彼此負責！']);
+    const b = await bossFight(G, 'serpent', bossDir, [['遺忘之影', '……小王子。所有人最後都會忘記。', '大人會忘記自己曾經是孩子，你也會忘記你的玫瑰……'], [F, '他不會忘記的！因為我們馴服了彼此——我們要對彼此負責！'], [BB, '汪汪汪！！（比比全身的毛都蓬了起來）']]);
     G.audio.setMood('night');
     await shard(G, b.w.up.clone());
     G.starLaugh.value = 0.6;
@@ -514,6 +517,7 @@ export async function playEnding(G) {
   await G.wait(3);
   await G.say(P, '我得回去了，回到我的玫瑰身邊。我要對她負責。');
   await G.say(F, '我跟你一起回去。我們要對彼此負責，記得嗎？');
+  await G.say(BB, '汪！（比比跳進小王子懷裡）');
   // a golden star descends and lifts him home
   const star = MD.makeStar(1.6); const pw = G.princePos(); const up = p.up.clone();
   star.position.copy(pw).addScaledVector(up, 12); G.group.add(star);
@@ -534,12 +538,13 @@ export async function playEnding(G) {
   // back home on B612
   G.clearLevel(); G.mode = 'title'; G.group.add(G.prince.root);
   G.audio.setMood('home');
-  const pl = G.setPlanet({ radius: 2.2, colors: [0xf2b878, 0xdc8a4c, 0x9ab868], detail: 16 });
+  const pl = G.setPlanet({ radius: 2.2, colors: [0x9a8462, 0x6a7040, 0x557a30], detail: 16 });
   const rose = MD.makeRose(); rose.dome.visible = false; MD.placeOn(pl, rose.root, sph(60, -25)); G.group.add(rose.root); G.onUpdate(dt => rose.update(dt));
   const box = MD.makeBox(); MD.placeOn(pl, box, sph(65, 45), 0, 0.6); G.group.add(box);
   [[30, 120], [10, 160]].forEach(([a, b]) => { const v = MD.makeVolcano(true, 0.6); MD.placeOn(pl, v.root, sph(a, b)); v.dirty = false; G.group.add(v.root); G.onUpdate(dt => v.update(dt)); });
   MD.placeOn(pl, G.prince.root, sph(80, 10), -0.02, -0.5);
   const fx = G.combat.fox.m; fx.root.visible = true; MD.placeOn(pl, fx.root, sph(72, 35), -0.02, -1.2); G.group.add(fx.root); G.onUpdate(dt => fx.update(dt, 0, true));
+  const bb = G.combat.bibi.m; bb.root.visible = true; MD.placeOn(pl, bb.root, sph(76, -14), -0.02, 0.6); G.group.add(bb.root); G.onUpdate(dt => bb.update(dt, 0, true));
   G.sunDir.set(1, 0.1, 0.5).normalize();
   G.cam.override = { pos: V3(0, 2.2, 7.5), look: V3(0, 1.5, 0), up: V3(0, 1, 0), speed: 1.5 };
   G.starLaugh.value = 1;

@@ -8,6 +8,8 @@ import { RenderPass } from '../lib/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../lib/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../lib/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from '../lib/addons/environments/RoomEnvironment.js';
+import { GTAOPass } from '../lib/addons/postprocessing/GTAOPass.js';
+import { ShaderPass } from '../lib/addons/postprocessing/ShaderPass.js';
 
 const $ = id => document.getElementById(id);
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -32,59 +34,134 @@ catch (e) {
   $('loading').innerHTML = '這個瀏覽器無法啟用 3D（WebGL）。<br>請改用最新版的 Chrome、Edge 或 Safari，或在新分頁開啟。';
   throw e;
 }
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 0.95;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.85;
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 900);
-// image-based lighting: soft studio fill + reflections
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 900);
+// image-based lighting comes from the physically inspired sky itself (re-baked as the sun moves)
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.4;
-// cinematic post: bloom + filmic tone mapping
-const composer = new EffectComposer(renderer);
+scene.environmentIntensity = 1;
+// cinematic post: MSAA scene -> ground-truth ambient occlusion -> HDR bloom -> ACES -> film grade
+const msaaRT = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, msaaRT);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.5, 1.1);
+const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
+gtao.output = GTAOPass.OUTPUT.Default; gtao.blendIntensity = 1;
+gtao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.5, thickness: 1.2, scale: 1, samples: 12, distanceFallOff: 1 });
+gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+composer.addPass(gtao);
+// fur shells and the footage card live on layer 1: visible, but left out of the AO depth/normal pass
+camera.layers.enable(1);
+// sprites, particles, lines and see-through things would render as solid quads in the AO pass too
+{
+  const r = gtao.render.bind(gtao), hidden = [];
+  gtao.render = (...a) => {
+    hidden.length = 0;
+    scene.traverseVisible(o => { if (o.isSprite || o.isPoints || o.isLine || (o.material && o.material.transparent && !o.isInstancedMesh)) hidden.push(o); });
+    for (const o of hidden) o.visible = false;
+    camera.layers.disable(1); r(...a); camera.layers.enable(1);
+    for (const o of hidden) o.visible = true;
+  };
+}
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.22, 0.45, 1.6);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
-addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+// photographic finish: gentle contrast curve, slight desaturation, lens vignette, fine film grain
+const grade = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uAspect: { value: innerWidth / innerHeight } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uAspect; varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main(){
+      vec2 c = vUv - .5;
+      // a touch of lateral chromatic aberration toward the frame edges
+      vec2 o = c * dot(c, c) * .006;
+      vec3 col = vec3(texture2D(tDiffuse, vUv + o).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - o).b);
+      float l = dot(col, vec3(.2126, .7152, .0722));
+      col = mix(vec3(l), col, 1.02);
+      col = mix(col, col * col * (3. - 2. * col), .22);
+      col *= mix(1., smoothstep(.95, .25, length(c * vec2(uAspect, 1.)) ), .45);
+      col += (h(vUv * 917. + fract(uTime) * 61.) - .5) * .028;
+      gl_FragColor = vec4(col, 1.);
+    }`
+});
+composer.addPass(grade);
+// adaptive quality: drop AO, then resolution, if the device can't keep up
+const quality = { t: 0, n: 0, level: 2 };
+function adaptQuality(dt) {
+  if (quality.level === 0 || G.mode !== 'level') return;
+  quality.t += dt; quality.n++;
+  if (quality.t < 4) return;
+  const avg = quality.t / quality.n; quality.t = 0; quality.n = 0;
+  if (avg > 1 / 34) {
+    quality.level--;
+    if (quality.level === 1) gtao.enabled = false;
+    else { renderer.setPixelRatio(1); composer.setPixelRatio(1); msaaRT.samples = 0; }
+  }
+}
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); gtao.setSize(innerWidth, innerHeight); grade.uniforms.uAspect.value = innerWidth / innerHeight; camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ---------------------------------------------------------------- sky
+// A cheap single-scattering look: Rayleigh blue overhead, pale hazy horizon, warm Mie glow
+// round the sun, reddened twilight, a dark night with a faint Milky Way, and deep space.
 const skyMat = new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false,
   uniforms: { uUp: { value: V3().set(0, 1, 0) }, uSun: { value: V3().set(1, 0, 0) }, uDay: { value: 0 }, uSpace: { value: 0 } },
   vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); gl_Position.z = gl_Position.w; }`,
   fragmentShader: `
     varying vec3 vDir; uniform vec3 uUp, uSun; uniform float uDay, uSpace;
-    float h21(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5); }
+    float h3(vec3 p){ p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+    float vn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.-2.*f);
+      return mix(mix(mix(h3(i), h3(i+vec3(1,0,0)), f.x), mix(h3(i+vec3(0,1,0)), h3(i+vec3(1,1,0)), f.x), f.y),
+                 mix(mix(h3(i+vec3(0,0,1)), h3(i+vec3(1,0,1)), f.x), mix(h3(i+vec3(0,1,1)), h3(i+vec3(1,1,1)), f.x), f.y), f.z); }
     void main(){
-      vec3 d = normalize(vDir); float h = dot(d, uUp); float s = max(dot(d, uSun), 0.);
-      vec3 night = mix(vec3(.18,.14,.42), vec3(.05,.06,.24), smoothstep(-.3,.9,h));
-      vec3 day = mix(vec3(.68,.83,1.), vec3(.20,.46,.96), smoothstep(-.2,.7,h));
-      vec3 dusk = mix(vec3(1.,.50,.42), vec3(.48,.28,.72), smoothstep(-.15,.65,h));
-      float dayT = smoothstep(-.15,.45,uDay), duskT = 1. - smoothstep(0., .45, abs(uDay - .05));
-      vec3 col = mix(night, day, dayT); col = mix(col, dusk, duskT * .85);
-      col += vec3(1.,.75,.45) * pow(s, 12.) * (.12 + duskT * .3) * (1. - uSpace*.6);
-      col += vec3(4.,3.4,2.6) * smoothstep(.9985, .9993, s);
-      // soft nebula washes (watercolor-ish)
-      float n = sin(d.x*3.1+d.y*1.7)*sin(d.z*2.3-d.y*2.9)*.5+.5;
-      col += vec3(.35,.14,.45) * n * (1.-dayT) * .3;
-      col = mix(col, mix(vec3(.06,.08,.22), vec3(.22,.14,.38), n), uSpace);
-      col = pow(max(col, 0.), vec3(2.2)) * 0.8; // authored in sRGB -> linear HDR
+      vec3 d = normalize(vDir); float h = dot(d, uUp), mu = dot(d, uSun), hp = max(h, 0.);
+      float sunH = uDay;
+      float dayT = smoothstep(-.12, .3, sunH), duskT = exp(-pow((sunH - .03) / .14, 2.));
+      vec3 day = mix(vec3(.30, .50, .88), vec3(.025, .11, .45), pow(hp, .5));
+      day = mix(day, vec3(.28, .33, .38), smoothstep(0., -.3, h));
+      float az = pow(max(mu, 0.) * .5 + .5, 4.);
+      vec3 dusk = mix(vec3(1., .40, .14) * (.25 + 1.1 * az), vec3(.36, .26, .38), smoothstep(0., .3, hp));
+      dusk = mix(dusk, vec3(.07, .08, .22), smoothstep(.25, .9, hp));
+      vec3 night = mix(vec3(.012, .016, .032), vec3(.0025, .004, .011), pow(hp, .5));
+      vec3 col = mix(night, day, dayT);
+      col = mix(col, dusk, duskT * .85);
+      float m = max(mu, 0.);
+      vec3 sunCol = mix(vec3(1., .42, .12), vec3(1., .94, .84), smoothstep(-.05, .45, sunH));
+      col += sunCol * (pow(m, 7.) * .22 + pow(m, 60.) * .7) * (dayT * .8 + duskT);
+      col += sunCol * 30. * smoothstep(.99945, .9997, mu) * smoothstep(-.06, .0, h);
+      // Milky Way band: dusty, clumpy
+      vec3 axis = normalize(vec3(.35, .82, .45)); float b = 1. - abs(dot(d, axis));
+      float mw = pow(b, 7.) * (vn(d * 7.) * .55 + vn(d * 19.) * .3 + vn(d * 45.) * .15);
+      mw *= .55 + .45 * smoothstep(.35, .6, vn(d * 4. + 7.));
+      col += vec3(.05, .048, .06) * mw * (1. - dayT) * (1. - uSpace);
+      vec3 space = vec3(.001, .0013, .0025) + vec3(.09, .085, .1) * mw * 1.4 + vec3(.04, .015, .05) * pow(vn(d * 2.2), 4.) * .6;
+      col = mix(col, space, uSpace);
       gl_FragColor = vec4(col, 1.);
       #include <colorspace_fragment>
     }`
 });
 const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), skyMat); sky.renderOrder = -2; sky.frustumCulled = false;
 scene.add(sky);
+const envScene = new THREE.Scene(); envScene.add(new THREE.Mesh(new THREE.SphereGeometry(40, 32, 16), skyMat));
+let envRT = null, envT = 0; const envKey = { day: 9, space: -1 };
+function bakeEnv(dt, force) {
+  envT -= dt; const u = skyMat.uniforms;
+  if (!force && (envT > 0 || (Math.abs(u.uDay.value - envKey.day) < 0.03 && u.uSpace.value === envKey.space))) return;
+  envT = 0.8; envKey.day = u.uDay.value; envKey.space = u.uSpace.value;
+  const rt = pmrem.fromScene(envScene, 0, 0.1, 100);
+  scene.environment = rt.texture; if (envRT) envRT.dispose(); envRT = rt;
+}
 
 const starField = (() => {
   const N = 1800, pos = new Float32Array(N * 3), size = new Float32Array(N), ph = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const v = V3().randomDirection().multiplyScalar(420); pos.set([v.x, v.y, v.z], i * 3);
-    size[i] = Math.pow(Math.random(), 3) * 7 + 1.5; ph[i] = Math.random() * 6.28;
+    size[i] = Math.pow(Math.random(), 4) * 4 + 0.8; ph[i] = Math.random() * 6.28;
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('size', new THREE.BufferAttribute(size, 1)); g.setAttribute('ph', new THREE.BufferAttribute(ph, 1));
@@ -93,22 +170,22 @@ const starField = (() => {
     uniforms: { uTime: { value: 0 }, uOp: { value: 1 }, uLaugh: { value: 0 } },
     vertexShader: `attribute float size, ph; uniform float uTime, uLaugh; varying float vA;
       void main(){ vec4 mv = modelViewMatrix * vec4(position,1.); gl_Position = projectionMatrix * mv; gl_Position.z = gl_Position.w*.9999;
-      float tw = .6 + .4*sin(uTime*(1.5+uLaugh*6.)+ph*7.);
+      float tw = .8 + .2*sin(uTime*(2.+uLaugh*6.)+ph*7.) + uLaugh*.4*sin(uTime*7.+ph*3.);
       vA = tw; gl_PointSize = size * (1. + uLaugh*.8*tw) * (300. / -mv.z) * .9; }`,
     fragmentShader: `uniform float uOp; varying float vA;
       void main(){ vec2 c = gl_PointCoord-.5; float d = length(c);
       float star = max(0., 1. - d*2.); float cross = max(0., 1.-abs(c.x)*14.) * max(0., 1.-abs(c.y)*2.) + max(0., 1.-abs(c.y)*14.) * max(0., 1.-abs(c.x)*2.);
-      float a = (pow(star, 2.5) + cross*.5) * vA * uOp; gl_FragColor = vec4(vec3(1., .95, .8) * a, a); }`
+      float a = pow(star, 3.) * vA * uOp * (1. + cross*.0); gl_FragColor = vec4(vec3(1., .96, .9) * a * 1.6, a); }`
   });
   const p = new THREE.Points(g, m); p.frustumCulled = false; p.renderOrder = -1; scene.add(p); return p;
 })();
 
 // ---------------------------------------------------------------- lights
-const hemi = new THREE.HemisphereLight(0xfff4e0, 0x4a4070, 0.6); scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xfff0d8, 3.2); sun.castShadow = true;
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6a5a48, 0.2); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff0d8, 3.4); sun.castShadow = true;
 // cool rim light from behind the subject (relative to camera) for that animated-film edge glow
-const rim = new THREE.DirectionalLight(0x9ac8ff, 1.6); scene.add(rim); scene.add(rim.target);
-sun.shadow.mapSize.setScalar(innerWidth > 900 ? 2048 : 1024); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
+const rim = new THREE.DirectionalLight(0xcfe0ff, 0.25); scene.add(rim); scene.add(rim.target);
+sun.shadow.mapSize.setScalar(innerWidth > 900 ? 2048 : 1024); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02; sun.shadow.radius = 3;
 scene.add(sun); scene.add(sun.target);
 
 // ---------------------------------------------------------------- audio & state
@@ -131,7 +208,7 @@ const C = createCombat(G);
 // floating fairy dust around the hero: world-stable sparkles that wrap in a box
 const dust = (() => {
   const N = 220, pos = new Float32Array(N * 3), ph = new Float32Array(N), col = new Float32Array(N * 3);
-  const pal = [[1, .85, .45], [1, .6, .8], [.7, .85, 1]];
+  const pal = [[1, .93, .8], [1, .9, .78], [.95, .95, .92]];
   for (let i = 0; i < N; i++) { pos.set([Math.random() * 12, Math.random() * 12, Math.random() * 12], i * 3); ph[i] = Math.random() * 6.28; col.set(pal[i % 3], i * 3); }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('ph', new THREE.BufferAttribute(ph, 1)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -143,8 +220,8 @@ const dust = (() => {
         p = mod(p - uOrigin, 12.) - 6. + uOrigin;
         vec4 mv = viewMatrix * vec4(p, 1.); gl_Position = projectionMatrix * mv;
         float d = length(p - uOrigin); vA = (.5 + .5*sin(uTime*3.+ph*5.)) * smoothstep(6., 3., d) * smoothstep(1.5, 3., -mv.z); vC = color;
-        gl_PointSize = min(7., (2. + 3.*fract(ph)) * (12. / -mv.z)); }`,
-    fragmentShader: `uniform float uOp; varying float vA; varying vec3 vC; void main(){ float d = length(gl_PointCoord-.5); float a = pow(max(0., 1.-d*2.), 2.) * vA * uOp; gl_FragColor = vec4(vC*a, a); }`
+        gl_PointSize = min(3.5, (1. + 1.5*fract(ph)) * (12. / -mv.z)); }`,
+    fragmentShader: `uniform float uOp; varying float vA; varying vec3 vC; void main(){ float d = length(gl_PointCoord-.5); float a = pow(max(0., 1.-d*2.), 2.) * vA * uOp * .35; gl_FragColor = vec4(vC*a, a); }`
   });
   const p = new THREE.Points(g, m); p.frustumCulled = false; scene.add(p); return p;
 })();
@@ -292,6 +369,7 @@ addEventListener('keydown', e => {
   else if (['KeyK', 'ShiftLeft', 'ShiftRight'].includes(e.code)) C.dash();
   else if (['KeyL', 'KeyQ'].includes(e.code)) C.skill();
   else if (e.code === 'KeyF') C.foxSkill();
+  else if (e.code === 'KeyR') C.bibiSkill();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
@@ -351,7 +429,7 @@ addEventListener('touchend', e => {
 });
 $('actbtn').addEventListener('click', e => { e.stopPropagation(); action(); });
 const tb = (id, fn) => $(id).addEventListener('touchstart', e => { e.preventDefault(); e.stopPropagation(); fn(); }, { passive: false });
-tb('tAtk', () => { if (!advanceDialog()) C.attack(); }); tb('tDash', () => C.dash()); tb('tSkill', () => C.skill()); tb('tFox', () => C.foxSkill());
+tb('tAtk', () => { if (!advanceDialog()) C.attack(); }); tb('tDash', () => C.dash()); tb('tSkill', () => C.skill()); tb('tFox', () => C.foxSkill()); tb('tBibi', () => C.bibiSkill());
 $('muteBtn').addEventListener('click', () => { $('muteBtn').textContent = audio.toggleMute() ? '✕' : '♪'; });
 
 function inputVec() {
@@ -527,7 +605,8 @@ G.travel = async (dest) => {
   for (let i = 0; i < 10; i++) { const b = MD.makeBird(i % 3 ? 0xf4f0e8 : 0xd8d0e8); b.root.rotation.y = Math.PI; rig.add(b.root); b.off = V3((Math.random() - 0.5) * 1.6, 0.9 + Math.random() * 0.8, (Math.random() - 0.5) * 1.2); b.ph = Math.random() * 6; birds.push(b); }
   // the fox rides along, hugging the prince
   const fx = C.fox.m; rig.add(fx.root); fx.root.visible = true; fx.root.position.set(0.3, -1.05, 0.15); fx.root.quaternion.identity(); fx.root.rotation.set(0.3, Math.PI - 0.4, 0); fx.root.scale.setScalar(0.85);
-  hemi.intensity = 0.7; sun.intensity = 3;
+  const bb = C.bibi.m; rig.add(bb.root); bb.root.visible = true; bb.root.position.set(-0.3, -1.05, 0.15); bb.root.quaternion.identity(); bb.root.rotation.set(0.3, Math.PI + 0.4, 0); bb.root.scale.setScalar(0.95);
+  hemi.intensity = 0.25; sun.intensity = 3.2; sun.color.setHex(0xfff2e4); scene.environmentIntensity = 1; C.bibi.m.setLight?.(new THREE.Color(1.7, 1.66, 1.6));
   const lightDir = V3().set(0.5, 1, 0.6).normalize();
   const items = []; const SPEED = 26; const DUR = 24;
   let t = 0, spawnT = 0, px = 0, py = 0, vx = 0, vy = 0, got = 0;
@@ -560,6 +639,7 @@ G.travel = async (dest) => {
     rig.position.set(px, py + Math.sin(t * 1.6) * 0.15, 0); rig.rotation.z = -vx * 0.04; rig.rotation.x = vy * 0.03;
     prince.update(dt, 0, { holding: true, wind: 1 });
     fx.update(dt, 0.3, false, { hop: Math.sin(t * 3) * 0.03 });
+    bb.update(dt, 0.4, false, { hop: Math.sin(t * 3 + 1) * 0.03 });
     // birds & strings
     const hand = prince.hand.getWorldPosition(V3());
     birds.forEach((b, i) => {
@@ -596,6 +676,7 @@ const nextFrame = () => new Promise(r => frameResolvers.push(r));
 
 // ---------------------------------------------------------------- main loop
 let last = performance.now();
+const _bl = new THREE.Color(), _warm = new THREE.Color();
 const hudEl = $('hud');
 const titleSpin = { a: 0 };
 function loop(now) {
@@ -618,11 +699,16 @@ function loop(now) {
     skyMat.uniforms.uUp.value.copy(up); skyMat.uniforms.uSun.value.copy(G.sunDir); skyMat.uniforms.uDay.value = day;
     const dayT = THREE.MathUtils.smoothstep(day, -0.25, 0.45);
     starField.material.uniforms.uOp.value = 1 - dayT * 0.85;
-    sun.intensity = 0.5 + 3.0 * THREE.MathUtils.smoothstep(day, -0.35, 0.2);
-    sun.color.setHex(0xff9a50).lerp(new THREE.Color(0xfff2dc), THREE.MathUtils.smoothstep(day, 0.0, 0.5));
-    hemi.intensity = 0.75 + 0.15 * dayT;
-    scene.environmentIntensity = 0.3 + 0.15 * dayT;
-    hemi.color.setHex(0x8ea0ff).lerp(new THREE.Color(0xfff4e0), dayT);
+    // the sun dims and reddens toward the horizon; at night a cool moonlight-ish key remains
+    const sunK = THREE.MathUtils.smoothstep(day, -0.12, 0.25);
+    sun.intensity = 0.35 + 3.3 * sunK;
+    sun.color.setHex(0x9fb4e8).lerp(new THREE.Color(0xff8a40), THREE.MathUtils.smoothstep(day, -0.12, 0.02)).lerp(new THREE.Color(0xfff1e0), THREE.MathUtils.smoothstep(day, 0.05, 0.45));
+    hemi.intensity = 0.12 + 0.12 * dayT;
+    scene.environmentIntensity = 1.6 - 0.5 * dayT;
+    hemi.color.setHex(0x8090c0).lerp(new THREE.Color(0xdfe8ff), dayT);
+    // the footage of 比比 can't be lit, so tint it to match the scene's light
+    _bl.setRGB(0.55, 0.6, 0.8).lerp(_warm.setRGB(1.9, 1.4, 1.05), THREE.MathUtils.smoothstep(day, -0.15, 0.05)).lerp(_warm.setRGB(2.0, 1.95, 1.85), THREE.MathUtils.smoothstep(day, 0.05, 0.4));
+    C.bibi.m.setLight?.(_bl);
     const sr = G.planet ? Math.min(G.planet.radius * 1.4, 8) : 6;
     const cam = sun.shadow.camera;
     if (cam.right !== sr) { cam.left = -sr; cam.right = sr; cam.top = sr; cam.bottom = -sr; cam.near = 0.5; cam.far = sr * 6; cam.updateProjectionMatrix(); }
@@ -645,17 +731,19 @@ function loop(now) {
   G.starLaugh = starField.material.uniforms.uLaugh;
   // rim light sits opposite the camera, aimed at the prince
   rim.target.position.copy(camLook); rim.position.copy(camLook).multiplyScalar(2).sub(camera.position).addScaledVector(camera.up, 2);
+  MD.grassTime.value = G.time; bakeEnv(dt); adaptQuality(dt); grade.uniforms.uTime.value = G.time;
   composer.render();
 }
 
 // ---------------------------------------------------------------- title & story
 async function showTitle() {
   clearLevel(); G.mode = 'title';
-  const pl = G.setPlanet({ radius: 2.2, colors: [0xf2b878, 0xdc8a4c, 0x9ab868], detail: 16 });
+  const pl = G.setPlanet({ radius: 2.2, colors: [0x9a8462, 0x6a7040, 0x557a30], detail: 16 });
   const v = MD.makeVolcano(true, 0.7); MD.placeOn(pl, v.root, MD.sph(30, 120)); G.group.add(v.root); G.onUpdate(dt => v.update(dt));
   const rose = MD.makeRose(); rose.dome.visible = true; MD.placeOn(pl, rose.root, MD.sph(55, -40)); G.group.add(rose.root); G.onUpdate(dt => rose.update(dt));
   MD.placeOn(pl, prince.root, MD.sph(80, 20), -0.02, 0.4); G.group.add(prince.root);
   const fx = C.fox.m; fx.root.visible = true; MD.placeOn(pl, fx.root, MD.sph(72, 42), -0.02, -0.6); G.group.add(fx.root); G.onUpdate(dt => fx.update(dt, 0, true));
+  const bb = C.bibi.m; bb.root.visible = true; bb.root.scale.setScalar(1.25); MD.placeOn(pl, bb.root, MD.sph(78, -12), -0.02, 0.5); G.group.add(bb.root); G.onUpdate(dt => bb.update(dt, 0, true));
   G.sunDir.set(1, 0.2, 0.6).normalize();
   G.cam.override = { pos: V3(0, 1.6, 7.6), look: V3(0, 1.4, 0), up: UP };
   snapCamera = true;
@@ -677,7 +765,7 @@ async function story() {
   G.stars = start.stars || 0; $('starCount').textContent = G.stars;
   C.load(start.combat); G.shards = start.shards || 0;
   if (start.level === 0) {
-    await G.narrate(['很久很久以前，有一個住在小行星上的小王子，和他最好的朋友——一隻小狐狸。', '有一天，一道「遺忘之影」掠過星空，把它碰到的星星和星球都染成了灰色。', '被遺忘的東西，會變成怪物。']);
+    await G.narrate(['很久很久以前，有一個住在小行星上的小王子，和他最好的朋友——一隻小狐狸，還有一隻毛茸茸的博美犬「比比」。', '有一天，一道「遺忘之影」掠過星空，把它碰到的星星和星球都染成了灰色。', '被遺忘的東西，會變成怪物。']);
   }
   for (let i = start.level; i < LEVELS.length; i++) {
     await runLevel(i);

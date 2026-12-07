@@ -29,7 +29,7 @@ export function createCombat(G) {
   const C = {
     enabled: false, hp: 100, maxHp: 100, en: 60, maxEn: 100, xp: 0, lvl: 1, atk: 10, foxPow: 1,
     enemies: [], projectiles: [], pickups: [], rings: [], boss: null, kills: 0,
-    combo: 0, swingT: -1, comboWindow: 0, atkCd: 0, dashCd: 0, dashT: 0, iframes: 0, castT: 0, skillCd: 0, foxCd: 0, hurtT: 0, downed: false,
+    bibiCd: 0, shieldT: 0, combo: 0, swingT: -1, comboWindow: 0, atkCd: 0, dashCd: 0, dashT: 0, iframes: 0, castT: 0, skillCd: 0, foxCd: 0, hurtT: 0, downed: false,
     DEFS,
   };
   G.combat = C;
@@ -42,7 +42,7 @@ export function createCombat(G) {
     hpBar.style.width = (C.hp / C.maxHp * 100) + '%'; enBar.style.width = (C.en / C.maxEn * 100) + '%';
     xpBar.style.width = (C.xp / need() * 100) + '%'; lvlEl.textContent = C.lvl; hpTxt.textContent = `${Math.ceil(C.hp)} / ${C.maxHp}`;
     $('hpPanel').classList.toggle('low', C.hp < C.maxHp * 0.3);
-    cd('cdDash', C.dashCd / 0.7); cd('cdSkill', C.en < 35 ? 1 : C.skillCd / 1.2, C.en < 35); cd('cdFox', C.foxCd / 9);
+    cd('cdDash', C.dashCd / 0.7); cd('cdSkill', C.en < 35 ? 1 : C.skillCd / 1.2, C.en < 35); cd('cdFox', C.foxCd / 9); cd('cdBibi', C.bibiCd / 14);
     if (C.boss && C.boss.alive) { bossEl.classList.remove('hidden'); bossFill.style.width = (C.boss.hp / C.boss.maxHp * 100) + '%'; bossName.textContent = C.boss.def.name + (C.boss.shield ? ' · 護盾' : ''); bossEl.classList.toggle('shield', !!C.boss.shield); }
     else bossEl.classList.add('hidden');
   }
@@ -82,6 +82,11 @@ export function createCombat(G) {
     const p = G.player, dir = p.up.clone().applyAxisAngle(V3().crossVectors(p.up, p.fwd).normalize(), -0.8 / G.planet.radius).applyAxisAngle(p.up, 0).add(V3().crossVectors(p.up, p.fwd).multiplyScalar(-0.6 / G.planet.radius)).normalize();
     fox.w = new Walker(G, foxM.root, dir, { radius: 0.2 });
     fox.w.face(G.princePos(), 10, 1);
+    // 比比 takes the other side
+    G.group.add(bibiM.root); bibiM.root.scale.setScalar(1.25); bibi.enabled = enabled; bibiM.root.visible = enabled;
+    const side = V3().crossVectors(p.up, p.fwd).normalize();
+    bibi.w = new Walker(G, bibiM.root, p.up.clone().add(side.multiplyScalar(0.7 / G.planet.radius)).normalize(), { radius: 0.2 });
+    bibi.w.face(G.princePos(), 10, 1);
   };
   function nearestEnemy(from, maxD = Infinity, filter) {
     let best = null, bd = maxD;
@@ -137,6 +142,68 @@ export function createCombat(G) {
     fw.bob = fox.hop; fw.pose();
     foxM.update(dt, speed01 || Math.min(1, fw.speed / 2.5), !C.enabled && fw.speed < 0.1, { pounce: fox.pounce > 0 ? 1 : 0, cast: cast || fox.special > 0 });
   }
+  // ---------------------------------------------------------------- 比比 the guardian dog
+  const bibiM = MD.makePom();
+  const bibi = { m: bibiM, w: null, enabled: false, barkCd: 2, bark: 0, biteCd: 0, pounce: 0, hop: 0, catchCd: 0 };
+  C.bibi = bibi;
+  const shieldMesh = new THREE.Mesh(new THREE.SphereGeometry(0.75, 32, 20), new THREE.MeshBasicMaterial({ color: 0xffd36a, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+  shieldMesh.visible = false; scene.add(shieldMesh);
+  C.guarded = () => bibi.enabled && bibi.w && bibiM.root.position.distanceTo(G.princePos()) < 2.6;
+  function updateBibi(dt) {
+    if (!bibi.enabled || !bibi.w) return;
+    const bw = bibi.w, bpos = bibiM.root.position, pp = G.princePos(), p = G.player;
+    bibi.barkCd -= dt; bibi.biteCd -= dt; bibi.catchCd -= dt; bibi.bark = Math.max(0, bibi.bark - dt * 3);
+    let speed01 = 0;
+    // the guardian stays close: she only goes after enemies that come near the prince
+    const threat = C.enabled ? nearestEnemy(pp, 2.4) : null;
+    // bark: a shockwave that stuns and pushes back everything near the prince
+    if (C.enabled && bibi.barkCd <= 0 && C.alive(e => e.model.root.position.distanceTo(pp) < 2.2) >= 2) {
+      bibi.barkCd = 7; bibi.bark = 1; audio.sfx('bad');
+      popText(bpos.clone().addScaledVector(bw.up, 0.8), '汪！', 'bark');
+      ring2(bpos, 0xffd36a);
+      for (const e of C.enemies) if (e.alive && e.model.root.position.distanceTo(bpos) < 2.6) { e.stun = e.def.boss ? 0.6 : 1.6; if (!e.def.boss) { e.kb.copy(e.model.root.position).sub(bpos); e.kbS = 5; } if (e.state === 'windup') { e.state = 'chase'; e.cd = 1; } }
+    }
+    // catch enemy bolts flying at the prince
+    if (C.enabled && bibi.catchCd <= 0) for (let i = C.projectiles.length - 1; i >= 0; i--) {
+      const pr = C.projectiles[i];
+      if (pr.team === 'enemy' && pr.mesh.position.distanceTo(bpos) < 0.9) { bibi.catchCd = 1.2; bibi.hop = 0.3; G.burst(pr.mesh.position, 0xffd36a, 6, 0.6); popText(pr.mesh.position, '接住！', 'heal'); pr.mesh.removeFromParent(); C.projectiles.splice(i, 1); audio.sfx('pop'); break; }
+    }
+    if (bibi.pounce > 0) {
+      bibi.pounce -= dt; speed01 = 1;
+      if (bibi.target?.alive) bw.moveToward(bibi.target.model.root.position, dt, 5, 0.3);
+      bibi.hop = Math.sin(Math.PI * (1 - bibi.pounce / 0.3)) * 0.25;
+      if (bibi.pounce <= 0 && bibi.target?.alive && bpos.distanceTo(bibi.target.model.root.position) < 0.85 + bibi.target.def.r) damage(bibi.target, 5 + C.lvl, bpos, 3, 'bibi');
+    } else if (threat) {
+      bibi.target = threat;
+      const d = bpos.distanceTo(threat.model.root.position);
+      if (d > 0.75 + threat.def.r) { bw.moveToward(threat.model.root.position, dt, 3.8, 0.6 + threat.def.r); speed01 = 1; }
+      else { bw.speed = 0; bw.face(threat.model.root.position, 8, dt); if (bibi.biteCd <= 0) { bibi.biteCd = 1.1; bibi.pounce = 0.3; } }
+    } else {
+      // heel on the prince's right, a little ahead: between him and danger
+      const side = V3().crossVectors(p.up, p.fwd).normalize();
+      const target = pp.clone().addScaledVector(side, 0.8).addScaledVector(p.fwd, 0.2);
+      const d = bpos.distanceTo(target);
+      if (d > 8) bw.teleport(target.clone().normalize());
+      if (d > 0.45) { bw.moveToward(target, dt, Math.min(5.2, d * 2.6), 0.35); speed01 = Math.min(1, bw.speed / 2.5); }
+      else { bw.speed = 0; bw.face(pp.clone().addScaledVector(p.fwd, 2), 3, dt); }
+    }
+    if (bibi.pounce <= 0) bibi.hop *= Math.exp(-dt * 8);
+    bw.bob = bibi.hop; bw.pose();
+    bibiM.update(dt, speed01 || Math.min(1, bw.speed / 2.5), !C.enabled && bw.speed < 0.1, { bark: bibi.bark, hop: 0, pounce: bibi.pounce > 0 });
+  }
+  function ring2(pos, color) {
+    const up = pos.clone().normalize();
+    const w = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 40), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+    w.position.copy(pos).addScaledVector(up, 0.15); w.quaternion.setFromUnitVectors(V3(0, 0, 1), up); G.group.add(w);
+    let t = 0; const fn = G.onUpdate(dt => { t += dt; w.scale.setScalar(0.3 + t * 7); w.material.opacity = Math.max(0, 0.9 - t * 2.5); if (t > 0.4) { w.removeFromParent(); G.updaters.splice(G.updaters.indexOf(fn), 1); } });
+  }
+  C.bibiSkill = () => {
+    if (!C.enabled || !bibi.enabled || C.bibiCd > 0 || G.busy()) return false;
+    C.bibiCd = 14; C.shieldT = 3.5; bibi.bark = 1; audio.sfx('chime');
+    popText(bibiM.root.position.clone().addScaledVector(bibi.w.up, 0.8), '汪汪！', 'bark');
+    G.toast('比比的守護盾！', 1.4); G.burst(G.princePos().addScaledVector(G.player.up, 0.6), 0xffd36a, 20, 1.5);
+    return true;
+  };
   C.foxSkill = () => {
     if (!C.enabled || !fox.enabled || C.foxCd > 0 || G.busy()) return false;
     C.foxCd = 9; fox.special = 1.2; fox.specialShots = 8; audio.sfx('chime');
@@ -195,7 +262,7 @@ export function createCombat(G) {
     const dir = e.model.root.position.clone().sub(fromPos);
     if (!e.def.boss) { e.kb.copy(dir); e.kbS = kb; if (e.state === 'windup' && kb > 2) { e.state = 'chase'; e.cd = 0.8; } }
     else e.kbS = 0;
-    popText(e.model.root.position.clone().addScaledVector(e.w.up, 0.6 + (e.def.hover || 0) + (e.def.boss ? 1.2 : 0)), (e.shield ? '🛡' : '') + a + (crit ? '!' : ''), src === 'fox' ? 'fox' : crit ? 'crit' : '');
+    popText(e.model.root.position.clone().addScaledVector(e.w.up, 0.6 + (e.def.hover || 0) + (e.def.boss ? 1.2 : 0)), (e.shield ? '🛡' : '') + a + (crit ? '!' : ''), src === 'fox' ? 'fox' : src === 'bibi' ? 'bark' : crit ? 'crit' : '');
     if (src === 'sword') C.en = Math.min(C.maxEn, C.en + 5);
     if (e.hp <= 0) kill(e);
   }
@@ -233,7 +300,8 @@ export function createCombat(G) {
   C.heal = heal;
   function hurtPlayer(n, fromPos) {
     if (C.iframes > 0 || C.downed || !C.enabled) return;
-    n = Math.round(n * (0.9 + Math.random() * 0.2));
+    if (C.shieldT > 0) { C.iframes = 0.3; popText(G.princePos().addScaledVector(G.player.up, 1.3), '守護！', 'heal'); audio.sfx('click'); return; }
+    n = Math.round(n * (0.9 + Math.random() * 0.2) * (C.guarded() ? 0.75 : 1));
     C.hp -= n; C.iframes = 0.7; C.hurtT = 0.25; audio.sfx('bad');
     popText(G.princePos().addScaledVector(G.player.up, 1.3), '-' + n, 'hurt');
     document.body.classList.remove('hit'); void document.body.offsetWidth; document.body.classList.add('hit');
@@ -349,6 +417,8 @@ export function createCombat(G) {
     e.t += dt; e.cd -= dt; e.rcd -= dt;
     if (e.spawnT > 0) { e.spawnT -= dt; const k = 1 - Math.max(0, e.spawnT) / 0.5; e.model.root.scale.setScalar(Math.max(0.01, k)); }
     if (e.kbS > 0.05) { e.w.slide(dt, e.kb, e.kbS); e.kbS *= Math.exp(-8 * dt); }
+    if (e.stun > 0) { e.stun -= dt; e.w.speed = 0; e.model.update(dt, e.t, 0, 0); e.model.body.rotation.z = Math.sin(e.t * 20) * 0.15 * Math.min(1, e.stun); if (e.bar || e.hp < e.maxHp) enemyBar(e); return; }
+    e.model.body.rotation.z = 0;
     const dP = pos.distanceTo(pp);
     let speed01 = 0, wind = 0;
     // pick who to chase: an assigned target (e.g. the rose) unless the prince is close
@@ -549,7 +619,7 @@ export function createCombat(G) {
   C.update = (dt) => {
     const paused = G.busy() || G.mode !== 'level';
     if (!paused) {
-      C.atkCd -= dt; C.dashCd -= dt; C.skillCd -= dt; C.foxCd -= dt; C.iframes -= dt; C.comboWindow -= dt; C.castT -= dt; C.hurtT -= dt;
+      C.atkCd -= dt; C.dashCd -= dt; C.skillCd -= dt; C.foxCd -= dt; C.bibiCd -= dt; C.shieldT -= dt; C.iframes -= dt; C.comboWindow -= dt; C.castT -= dt; C.hurtT -= dt;
       if (C.enabled && !C.downed) C.en = Math.min(C.maxEn, C.en + dt * 3);
       if (C.swingT >= 0) {
         C.swingT += dt / (C.combo === 2 ? 0.34 : 0.26);
@@ -566,8 +636,10 @@ export function createCombat(G) {
           if (e.dieT > 0.4) { e.model.root.removeFromParent(); e.model.segs?.forEach(s => s.removeFromParent()); C.enemies.splice(i, 1); }
         }
       }
-      updateProjectiles(dt); updateRings(dt); updatePickups(dt); updateFox(dt);
-    } else if (G.mode === 'level') updateFox(0);
+      updateProjectiles(dt); updateRings(dt); updatePickups(dt); updateFox(dt); updateBibi(dt);
+    } else if (G.mode === 'level') { updateFox(0); updateBibi(0); }
+    shieldMesh.visible = C.shieldT > 0 && G.mode === 'level';
+    if (shieldMesh.visible) { shieldMesh.position.copy(G.princePos()).addScaledVector(G.player.up, 0.55); shieldMesh.material.opacity = 0.16 + 0.08 * Math.sin(G.time * 8) + (C.shieldT < 1 ? 0.1 * Math.sin(G.time * 30) : 0); }
     updateTrail(dt); updateFloats(dt);
     // the prince's sword glows brighter with energy
     if (G.prince.bladeMat) G.prince.bladeMat.emissiveIntensity = 0.3 + (C.en / C.maxEn) * 0.9 + (C.swingT >= 0 ? 0.6 : 0);
@@ -578,7 +650,7 @@ export function createCombat(G) {
   C.princePose = () => ({
     swing: C.swingT >= 0 ? C.swingT : null, combo: C.combo, cast: C.castT > 0, dash: C.dashT > 0, hurt: C.hurtT > 0,
   });
-  C.reset = () => { C.clear(); C.enabled = false; C.swingT = -1; C.dashT = 0; C.castT = 0; C.downed = false; C.pkbS = 0; fox.enabled = false; };
+  C.reset = () => { C.clear(); C.enabled = false; C.swingT = -1; C.dashT = 0; C.castT = 0; C.downed = false; C.pkbS = 0; C.shieldT = 0; fox.enabled = false; bibi.enabled = false; };
   C.save = () => ({ hp: C.hp, maxHp: C.maxHp, xp: C.xp, lvl: C.lvl, atk: C.atk, foxPow: C.foxPow });
   C.load = s => { if (!s) return; Object.assign(C, s); C.hp = C.maxHp; };
   return C;

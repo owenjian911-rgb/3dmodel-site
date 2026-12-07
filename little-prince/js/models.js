@@ -2,26 +2,85 @@
 // rounded chunky shapes, big expressive blinking eyes. All original, built from
 // primitives and inspired by the story's themes (tiny planets, a rose, a fox...).
 import * as THREE from 'three';
+export { makeFox } from './creatures.js';
+export { makePrince } from './humans.js';
+import { realHead } from './humans.js';
+export { makeRealDog as makePom } from './realdog.js';
 
 // ---------- materials ----------
+// physically based, with procedural surface detail: each kind gets a tileable normal map
+// (skin pores, cloth weave, wood grain, brushed metal, rough stone...) and a matching
+// roughness breakup, so nothing reads as smooth plastic.
 const KINDS = {
-  default: { roughness: 0.62 },
-  skin:  { roughness: 0.48, sheen: 0.8, sheenRoughness: 0.45, sheenColor: 0xff9a8a },
-  cloth: { roughness: 0.8, sheen: 0.35, sheenRoughness: 0.5, sheenColor: 0xfff4e0 },
-  hair:  { roughness: 0.5, clearcoat: 0.12, clearcoatRoughness: 0.5, sheen: 0.4, sheenColor: 0xfff0b0 },
-  gloss: { roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.08 },
-  metal: { roughness: 0.28, metalness: 0.95 },
-  wood:  { roughness: 0.7 },
-  stone: { roughness: 0.92 },
-  plant: { roughness: 0.55, sheen: 0.4, sheenColor: 0xd8ffb0 },
-  fur:   { roughness: 0.8, sheen: 0.5, sheenRoughness: 0.35, sheenColor: 0xffe0c0 },
+  default: { roughness: 0.6, tex: 'micro', ns: 0.25, rep: 3 },
+  skin:  { roughness: 0.52, sheen: 0.35, sheenRoughness: 0.5, sheenColor: 0xff9a8a, tex: 'pore', ns: 0.12, rep: 6 },
+  cloth: { roughness: 0.88, sheen: 0.6, sheenRoughness: 0.55, sheenColor: 0xfff4e0, tex: 'weave', ns: 0.55, rep: 10 },
+  hair:  { roughness: 0.42, sheen: 0.5, sheenColor: 0xfff0b0, tex: 'strand', ns: 0.6, rep: 4, anisotropy: 0.7 },
+  gloss: { roughness: 0.28, clearcoat: 0.45, clearcoatRoughness: 0.2, tex: 'micro', ns: 0.08, rep: 3 },
+  metal: { roughness: 0.32, metalness: 1, tex: 'brush', ns: 0.12, rep: 4 },
+  wood:  { roughness: 0.72, tex: 'grain', ns: 0.6, rep: 2 },
+  stone: { roughness: 0.92, tex: 'rock', ns: 1.0, rep: 2 },
+  plant: { roughness: 0.55, sheen: 0.3, sheenColor: 0xd8ffb0, tex: 'vein', ns: 0.3, rep: 3 },
+  fur:   { roughness: 0.85, sheen: 0.5, sheenRoughness: 0.4, sheenColor: 0xffe0c0, tex: 'strand', ns: 0.7, rep: 6 },
 };
+// tileable lattice noise on a 256 grid
+function tileNoise(N, freq, seed) {
+  const g = new Float32Array(freq * freq); for (let i = 0; i < g.length; i++) g[i] = hash(i * 1.37 + seed, seed * 0.7, 3.1);
+  const out = new Float32Array(N * N), s = t => t * t * (3 - 2 * t);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const fx = x / N * freq, fy = y / N * freq, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = s(fx - x0), ty = s(fy - y0);
+    const G = (a, b) => g[((b % freq + freq) % freq) * freq + ((a % freq + freq) % freq)];
+    out[y * N + x] = (G(x0, y0) * (1 - tx) + G(x0 + 1, y0) * tx) * (1 - ty) + (G(x0, y0 + 1) * (1 - tx) + G(x0 + 1, y0 + 1) * tx) * ty;
+  }
+  return out;
+}
+const texCache = {};
+function detailTextures(kind) {
+  if (texCache[kind]) return texCache[kind];
+  const N = 256, h = new Float32Array(N * N);
+  const oct = (fs, ws, seed = 1) => fs.forEach((fr, i) => { const n = tileNoise(N, fr, seed + i * 11); for (let k = 0; k < h.length; k++) h[k] += n[k] * ws[i]; });
+  if (kind === 'weave') {
+    oct([64], [0.25]);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const u = x / N * 48 * Math.PI, v = y / N * 48 * Math.PI, over = (Math.floor(x / N * 24) + Math.floor(y / N * 24)) % 2;
+      h[y * N + x] += over ? Math.abs(Math.sin(u)) * 0.6 + Math.abs(Math.sin(v * 0.5)) * 0.2 : Math.abs(Math.sin(v)) * 0.6 + Math.abs(Math.sin(u * 0.5)) * 0.2;
+    }
+  } else if (kind === 'grain') {
+    const n = tileNoise(N, 8, 5), f = tileNoise(N, 64, 9);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) h[y * N + x] = Math.sin((y / N * 40 + n[y * N + x] * 6) * Math.PI) * 0.4 + f[y * N + x] * 0.3;
+  } else if (kind === 'brush') {
+    const n = tileNoise(N, 128, 3);
+    for (let y = 0; y < N; y++) { const r = hash(y, 1, 2); for (let x = 0; x < N; x++) h[y * N + x] = r * 0.5 + n[y * N + ((x * 7) % N)] * 0.1; }
+  } else if (kind === 'strand') {
+    const n = tileNoise(N, 128, 4), c = tileNoise(N, 16, 6);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) h[y * N + x] = hash(x, 7, 1) * 0.6 + n[y * N + x] * 0.2 + c[y * N + x] * 0.3;
+  } else if (kind === 'pore') {
+    oct([16, 64, 128], [0.3, 0.25, 0.2]);
+    for (let k = 0; k < 900; k++) { const x = Math.floor(hash(k, 1, 9) * N), y = Math.floor(hash(k, 2, 9) * N); h[y * N + x] -= 0.6; }
+  } else if (kind === 'rock') oct([4, 8, 16, 32, 64, 128], [0.5, 0.3, 0.2, 0.14, 0.08, 0.05]);
+  else if (kind === 'vein') { oct([8, 32], [0.3, 0.2]); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) h[y * N + x] += Math.max(0, 1 - Math.abs(((x + y * 0.4) % 32) - 16) / 2) * 0.3; }
+  else oct([8, 32, 128], [0.4, 0.22, 0.12]);
+  // height -> tangent-space normal map; height -> roughness variation
+  const nd = new Uint8Array(N * N * 4), rd = new Uint8Array(N * N * 4);
+  const H = (x, y) => h[((y + N) % N) * N + ((x + N) % N)];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const dx = (H(x + 1, y) - H(x - 1, y)) * 4, dy = (H(x, y + 1) - H(x, y - 1)) * 4, l = Math.hypot(dx, dy, 1), i = (y * N + x) * 4;
+    nd[i] = (-dx / l * 0.5 + 0.5) * 255; nd[i + 1] = (-dy / l * 0.5 + 0.5) * 255; nd[i + 2] = (1 / l * 0.5 + 0.5) * 255; nd[i + 3] = 255;
+    const r = THREE.MathUtils.clamp(0.75 + (h[y * N + x] - 0.5) * 0.5, 0, 1) * 255; rd[i] = rd[i + 1] = rd[i + 2] = r; rd[i + 3] = 255;
+  }
+  const mk = d => { const t = new THREE.DataTexture(d, N, N); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t; };
+  return (texCache[kind] = { n: mk(nd), r: mk(rd) });
+}
 const matCache = new Map();
 export function mat(color, kind = 'default', extra) {
   const key = color + kind;
   if (!extra && matCache.has(key)) return matCache.get(key);
-  const p = { ...KINDS[kind] }; if (p.sheenColor !== undefined) p.sheenColor = new THREE.Color(p.sheenColor);
-  const m = new THREE.MeshPhysicalMaterial({ color, ...p, ...extra });
+  const { tex, ns, rep, ...p } = KINDS[kind] || KINDS.default;
+  if (p.sheenColor !== undefined) p.sheenColor = new THREE.Color(p.sheenColor);
+  const T = detailTextures(tex);
+  const nm = T.n.clone(); nm.repeat.set(rep, rep); nm.needsUpdate = true;
+  const rm = T.r.clone(); rm.repeat.set(rep, rep); rm.needsUpdate = true;
+  const m = new THREE.MeshPhysicalMaterial({ color, ...p, normalMap: nm, normalScale: new THREE.Vector2(ns, ns), roughnessMap: rm, ...extra });
   if (!extra) matCache.set(key, m);
   return m;
 }
@@ -95,8 +154,82 @@ function smoothNormals(geo) {
   geo.setAttribute('normal', new THREE.BufferAttribute(n, 3));
 }
 
+// ---------- ground: vertex-coloured terrain with procedural detail ----------
+// object-space value-noise breaks up the colour at two scales and bump-maps the surface
+// (screen-space derivative bump), so small planets read as soil, rock and sand up close.
+const GLSL_NOISE = `
+  float gh(vec3 p){ p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float gn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.-2.*f);
+    return mix(mix(mix(gh(i), gh(i+vec3(1,0,0)), f.x), mix(gh(i+vec3(0,1,0)), gh(i+vec3(1,1,0)), f.x), f.y),
+               mix(mix(gh(i+vec3(0,0,1)), gh(i+vec3(1,0,1)), f.x), mix(gh(i+vec3(0,1,1)), gh(i+vec3(1,1,1)), f.x), f.y), f.z); }
+  float gfbm(vec3 p){ float s = 0., a = .5; for (int i = 0; i < 5; i++) { s += a * gn(p); p = p * 2.03 + 1.7; a *= .5; } return s; }`;
+let _ground;
+function groundMaterial() {
+  if (_ground) return _ground;
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vGP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGP = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vGP;' + GLSL_NOISE)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float gA = gfbm(vGP * 1.6), gB = gfbm(vGP * 5.), gC = gn(vGP * 16.);
+        diffuseColor.rgb *= .8 + .32 * gA + .14 * (gB - .5) + .06 * (gC - .5);
+        // scattered darker grit and lighter pebbles
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * .62, smoothstep(.74, .82, gn(vGP * 9.)) * .4);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.25 + .03, smoothstep(.8, .86, gn(vGP * 7. + 5.)) * .35);`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(.82 + .18 * gB, 0., 1.);`)
+      .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+        {
+          float hgt = gfbm(vGP * 4.) * .5 + gn(vGP * 14.) * .2;
+          vec3 dpdx = dFdx(-vViewPosition), dpdy = dFdy(-vViewPosition);
+          float dhx = dFdx(hgt), dhy = dFdy(hgt);
+          vec3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
+          float det = dot(dpdx, r1);
+          vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
+          normal = normalize(abs(det) * normal - grad * .35);
+        }`);
+  };
+  return (_ground = m);
+}
+// instanced, wind-swayed grass blades, coloured from the ground beneath them
+export const grassTime = { value: 0 };
+function makeGrass(pts, cols, heightAt, radius) {
+  const blade = new THREE.BufferGeometry();
+  const seg = 4, P = [], I = [], H = [];
+  for (let i = 0; i <= seg; i++) { const t = i / seg, w = 0.012 * (1 - t * 0.85); P.push(-w, t, 0, w, t, 0); H.push(t, t); }
+  for (let i = 0; i < seg; i++) { const a = i * 2; I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  blade.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); blade.setAttribute('ht', new THREE.Float32BufferAttribute(H, 1));
+  blade.setIndex(I); blade.computeVertexNormals();
+  const m = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.75 });
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uT = grassTime;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float ht; uniform float uT; varying float vHt;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vHt = ht;
+        vec3 ip = instanceMatrix[3].xyz;
+        float w = sin(uT * 1.7 + ip.x * 3.1 + ip.z * 2.3) * .5 + sin(uT * 3.3 + ip.y * 5.) * .2;
+        transformed.x += w * ht * ht * .06; transformed.z += ht * ht * .05;`)
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = vec3(0., 0., 1.);');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vHt;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(.35, 1.15, vHt);');
+  };
+  const mesh = new THREE.InstancedMesh(blade, m, pts.length);
+  const o = new THREE.Object3D(), c = new THREE.Color(), up = new THREE.Vector3(0, 1, 0);
+  pts.forEach((d, i) => {
+    o.position.copy(d).multiplyScalar(heightAt(d) - 0.005);
+    o.quaternion.setFromUnitVectors(up, d); o.rotateY(Math.random() * Math.PI * 2); o.rotateX((Math.random() - 0.5) * 0.5);
+    const h = 0.07 + Math.random() * 0.13; o.scale.set(0.8 + Math.random() * 0.8, h, 1);
+    o.updateMatrix(); mesh.setMatrixAt(i, o.matrix);
+    c.copy(cols[i]).multiplyScalar(0.75 + Math.random() * 0.4); c.offsetHSL(0.01 * (Math.random() - 0.3), 0.08, 0.02);
+    mesh.setColorAt(i, c);
+  });
+  mesh.receiveShadow = true; mesh.castShadow = false; mesh.frustumCulled = false;
+  return mesh;
+}
+
 // ---------- planet ----------
-export function makePlanet({ radius, amp = 0.05, freq = 1.4, colors, detail = 24, seed = 0, stripes = 0, atmo = 0xbfe0ff }) {
+export function makePlanet({ radius, amp = 0.05, freq = 1.4, colors, detail = 24, seed = 0, stripes = 0, atmo = 0xbfe0ff, grass }) {
   const cA = new THREE.Color(colors[0]), cB = new THREE.Color(colors[1]), cC = new THREE.Color(colors[2] || colors[1]);
   const heightAt = d => radius * (1 + amp * (fbm(d.x * freq + seed, d.y * freq + seed, d.z * freq + seed) - 0.5) * 2);
   const geo = new THREE.IcosahedronGeometry(1, detail);
@@ -115,16 +248,22 @@ export function makePlanet({ radius, amp = 0.05, freq = 1.4, colors, detail = 24
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   smoothNormals(geo);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }));
+  const mesh = new THREE.Mesh(geo, groundMaterial());
   mesh.receiveShadow = true;
-  // soft atmospheric rim (fresnel glow)
-  const atm = new THREE.Mesh(new THREE.SphereGeometry(radius * (1 + amp) * 1.03, 64, 40), new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uColor: { value: new THREE.Color(atmo) } },
-    vertexShader: `varying vec3 vN; varying vec3 vV; void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); vN = normalize(normalMatrix*normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }`,
-    fragmentShader: `uniform vec3 uColor; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1. - max(dot(vN, vV), 0.), 5.); gl_FragColor = vec4(uColor * f * .2, f); }`
-  }));
-  atm.renderOrder = 2; // (rim glow disabled: reads as a glass bubble)
+  // grass blades wherever the ground is green enough
+  if (grass !== false) {
+    const area = 4 * Math.PI * radius * radius, want = Math.min(9000, Math.floor(area * 70));
+    const pts = [], cols = [], d = new THREE.Vector3(), cc = new THREE.Color();
+    for (let i = 0; i < want * 3 && pts.length < want; i++) {
+      d.randomDirection();
+      const n = fbm(d.x * 3 + 9 + seed, d.y * 3, d.z * 3), n2 = noise3(d.x * 6 + seed, d.y * 6, d.z * 6);
+      cc.copy(cA).lerp(cB, THREE.MathUtils.smoothstep(n, 0.3, 0.7)); if (n2 > 0.68) cc.lerp(cC, Math.min(1, (n2 - 0.68) * 3));
+      const green = cc.g - Math.max(cc.r, cc.b) * 0.92;
+      if (green < 0.0 && Math.random() > 0.04) continue;
+      pts.push(d.clone()); cols.push(cc.clone());
+    }
+    if (pts.length > 30) mesh.add(makeGrass(pts, cols, heightAt, radius));
+  }
   return { mesh, radius, heightAt };
 }
 
@@ -206,113 +345,6 @@ function addSmile(head, { r = 0.06, y = -0.1, z = 0.19, color = 0x8a3a30, open =
   return m;
 }
 
-// ---------- the little prince ----------
-export function makePrince() {
-  const root = new THREE.Group();
-  const body = new THREE.Group(); root.add(body);
-  const GREEN = 0x3f9a6a, DGREEN = 0x2f7a55, SKIN = 0xffd8bf, GOLD = 0xffc93c, HAIR = 0xffcf4a;
-  const legGeo = CAP(0.055, 0.14); legGeo.translate(0, -0.11, 0);
-  const legs = [-1, 1].map(s => {
-    const leg = at(M(legGeo, DGREEN, { k: 'cloth' }), s * 0.075, 0.3, 0);
-    const boot = at(M(S(0.075), 0x7a4a2a, { k: 'gloss' }), 0, -0.24, 0.03); sc(boot, 0.95, 0.65, 1.35); leg.add(boot);
-    body.add(leg); return leg;
-  });
-  // flared coat (lathe)
-  const coatPts = [[0.0, 0.0], [0.24, 0.0], [0.26, 0.03], [0.22, 0.14], [0.17, 0.3], [0.14, 0.42], [0.1, 0.47], [0, 0.48]].map(([x, y]) => new THREE.Vector2(x, y));
-  const coat = at(M(new THREE.LatheGeometry(coatPts, 36), GREEN, { k: 'cloth' }), 0, 0.3, 0); body.add(coat);
-  const belt = at(M(new THREE.TorusGeometry(0.19, 0.022, 10, 36), 0x7a4a2a, { k: 'gloss' }), 0, 0.42, 0); belt.rotation.x = Math.PI / 2; belt.scale.set(1.02, 1.02, 1); body.add(belt);
-  body.add(at(M(new THREE.BoxGeometry(0.05, 0.04, 0.02), GOLD, { k: 'metal' }), 0, 0.42, 0.195));
-  for (let i = 0; i < 3; i++) body.add(at(M(S(0.016, 10, 8), GOLD, { k: 'metal' }), 0, 0.62 - i * 0.065, 0.135 + i * 0.022));
-  [-1, 1].forEach(s => { const st = at(new THREE.Mesh(starGeo(0.045, 0.022, 0.015), mat(GOLD, 'metal')), s * 0.11, 0.74, 0); st.rotation.x = -Math.PI / 2; body.add(st); });
-  // arms
-  const armGeo = CAP(0.045, 0.16); armGeo.translate(0, -0.1, 0);
-  const arms = [-1, 1].map(s => {
-    const a = at(M(armGeo, GREEN, { k: 'cloth' }), s * 0.14, 0.72, 0); a.rotation.z = s * 0.22;
-    a.add(at(M(S(0.048), SKIN, { k: 'skin' }), 0, -0.24, 0)); body.add(a); return a;
-  });
-  const hand = new THREE.Object3D(); hand.position.set(0, -0.26, 0.02); arms[1].add(hand);
-  // the star sword: a slim silver-blue blade, gold guard and a star pommel
-  const sword = new THREE.Group(); sword.position.set(0, -0.26, 0.02); arms[1].add(sword);
-  const bladeMat = new THREE.MeshPhysicalMaterial({ color: 0xdfefff, metalness: 0.9, roughness: 0.15, emissive: 0x6ab8ff, emissiveIntensity: 0.35, clearcoat: 1 });
-  const bladeGeo = new THREE.CylinderGeometry(0.004, 0.022, 0.44, 4, 1); bladeGeo.rotateX(Math.PI / 2); bladeGeo.scale(1, 0.4, 1); bladeGeo.translate(0, 0, 0.29);
-  const blade = new THREE.Mesh(bladeGeo, bladeMat); blade.castShadow = true; sword.add(blade);
-  sword.add(at(M(new THREE.BoxGeometry(0.13, 0.025, 0.025), GOLD, { k: 'metal' }), 0, 0, 0.07));
-  const grip = at(M(C(0.014, 0.014, 0.09, 10), 0x5a3a8a, { k: 'cloth' }), 0, 0, 0.02); grip.rotation.x = Math.PI / 2; sword.add(grip);
-  const pom = at(new THREE.Mesh(starGeo(0.035, 0.017, 0.012), mat(GOLD, 'metal')), 0, 0, -0.04); sword.add(pom);
-  const tip = at(new THREE.Object3D(), 0, 0, 0.5), base = at(new THREE.Object3D(), 0, 0, 0.14); sword.add(tip); sword.add(base);
-  // big round head
-  const head = at(new THREE.Group(), 0, 1.04, 0); body.add(head);
-  head.add(sc(M(S(0.27, 40, 30), SKIN, { k: 'skin' }), 1, 0.97, 0.95));
-  [-1, 1].forEach(s => head.add(at(sc(M(S(0.06), SKIN, { k: 'skin' }), 0.5, 0.9, 0.7), s * 0.265, -0.02, 0)));
-  // hair: chunky golden tufts
-  const hairMat = mat(HAIR, 'hair');
-  const cap = at(sc(new THREE.Mesh(S(0.275, 36, 26), hairMat), 1.02, 0.86, 1.0), 0, 0.06, -0.025); cap.castShadow = true; head.add(cap);
-  // soft, swoopy teardrop locks (rounded tips) sweeping up and back
-  const tuftGeo = new THREE.SphereGeometry(0.075, 20, 14); tuftGeo.scale(1, 1.7, 0.8); tuftGeo.translate(0, 0.08, 0);
-  for (let i = 0; i < 14; i++) {
-    const a = i / 14 * Math.PI * 2 + (i % 2) * 0.2, tilt = 0.5 + (i % 3) * 0.3;
-    const t = new THREE.Mesh(tuftGeo, hairMat); t.castShadow = true;
-    const dir = new THREE.Vector3(Math.sin(a) * Math.sin(tilt) * 1.1, Math.cos(tilt) + 0.1, Math.cos(a) * Math.sin(tilt) - 0.55).normalize();
-    t.position.copy(dir).multiplyScalar(0.2); t.position.y += 0.07; t.position.z -= 0.03;
-    t.quaternion.setFromUnitVectors(_up, dir); t.rotateY(i * 0.7); t.scale.setScalar(0.85 + (i % 4) * 0.1); head.add(t);
-  }
-  // fringe swooping across the forehead
-  for (let i = 0; i < 3; i++) { const f = at(new THREE.Mesh(tuftGeo, hairMat), -0.11 + i * 0.1, 0.17, 0.15); f.rotation.x = 1.45; f.rotation.z = -0.35 + i * 0.25; f.scale.set(0.9, 0.75, 0.7); head.add(f); }
-  const eyes = addEyes(head, { r: 0.074, x: 0.098, y: 0.0, z: 0.2, iris: 0x2f8ad8, tall: 1.28, brow: 0xe0a830, browY: 0.07, lash: true });
-  [-1, 1].forEach(s => head.add(at(sc(new THREE.Mesh(S(0.05, 16, 12), mat(0xff9a9a, 'skin', { transparent: true, opacity: 0.55 })), 1, 0.6, 0.3), s * 0.15, -0.09, 0.2)));
-  head.add(at(sc(M(S(0.03, 16, 12), SKIN, { k: 'skin' }), 1, 0.85, 1), 0, -0.05, 0.26));
-  addSmile(head, { r: 0.05, y: -0.115, z: 0.238 });
-  // collar
-  const collar = at(M(new THREE.TorusGeometry(0.1, 0.05, 12, 24), GOLD, { k: 'cloth' }), 0, 0.77, 0); collar.rotation.x = Math.PI / 2; body.add(collar);
-  // fluttering scarf ribbon
-  const N = 14, sGeo = new THREE.BufferGeometry(), sPos = new Float32Array((N + 1) * 2 * 3), idx = [];
-  for (let i = 0; i < N; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-  sGeo.setIndex(idx); sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-  const scarf = new THREE.Mesh(sGeo, mat(GOLD, 'cloth', { side: THREE.DoubleSide })); scarf.castShadow = true; scarf.frustumCulled = false;
-  body.add(scarf);
-
-  let phase = 0, time = 0;
-  const ease = t => 1 - Math.pow(1 - t, 3);
-  function update(dt, speed01, extra = {}) {
-    time += dt; phase += dt * (4 + 8 * speed01);
-    eyes.update(dt);
-    const sw = Math.sin(phase) * 0.75 * speed01;
-    legs[0].rotation.x = sw; legs[1].rotation.x = -sw;
-    arms[1].rotation.z = 0.22; body.rotation.y = 0;
-    sword.visible = !extra.holding && !extra.noSword;
-    sword.rotation.x = 0.9;
-    if (!extra.holding) { arms[0].rotation.x = -sw * 0.8; arms[1].rotation.x = sw * 0.6 - 0.25; }
-    else { arms[1].rotation.x = -2.6; arms[0].rotation.x = -sw * 0.8; }
-    if (extra.reach) { arms[1].rotation.x = -1.2; arms[0].rotation.x = -1.2; }
-    if (extra.swing != null) {
-      // three-hit combo: sweep right->left, left->right, then an overhead chop
-      const k = ease(Math.min(1, extra.swing)), c = extra.combo || 0;
-      sword.rotation.x = Math.PI / 2;
-      if (c === 2) { arms[1].rotation.x = -3.0 + k * 2.6; arms[1].rotation.z = 0.1; body.rotation.y = 0; arms[0].rotation.x = -0.6; }
-      else { const d = c === 0 ? 1 : -1; arms[1].rotation.x = -1.45; arms[1].rotation.z = 0.25 + d * (1.1 - 2.2 * k) * 0.6; body.rotation.y = d * (0.9 - 1.8 * k); arms[0].rotation.x = 0.5; }
-    }
-    if (extra.cast) { arms[0].rotation.x = arms[1].rotation.x = -2.9; arms[0].rotation.z = -0.5; sword.rotation.x = Math.PI / 2; } else arms[0].rotation.z = -0.22;
-    if (extra.dash) { body.rotation.x = 0.45; arms[0].rotation.x = 1.0; arms[1].rotation.x = 0.9; }
-    // squash & stretch bounce
-    const b = Math.abs(Math.sin(phase));
-    body.position.y = b * 0.05 * speed01 + Math.sin(time * 2) * 0.006;
-    body.scale.set(1 + (1 - b) * 0.03 * speed01, 1 - (1 - b) * 0.04 * speed01 + Math.sin(time * 2) * 0.006, 1);
-    if (!extra.dash) body.rotation.x = speed01 * 0.12 + (extra.hurt ? -0.25 : 0);
-    head.rotation.z = Math.sin(time * 1.3) * 0.05; head.rotation.x = -speed01 * 0.1;
-    const len = 0.4 + 0.5 * speed01 + (extra.wind || 0);
-    for (let i = 0; i <= N; i++) {
-      const t = i / N, w2 = Math.min(1, speed01 + (extra.wind || 0));
-      const wav = Math.sin(time * (7 + 6 * speed01) - i * 0.8) * 0.06 * t * (0.4 + w2);
-      const x = 0.07 + wav * 0.6, y = 0.78 - t * (0.32 * (1 - w2) + 0.05) + wav, z = -0.1 - t * len;
-      const w = 0.06 * (1 - t * 0.3);
-      sPos.set([x, y + w, z, x, y - w, z], i * 6);
-    }
-    sGeo.attributes.position.needsUpdate = true; sGeo.computeVertexNormals();
-  }
-  update(0, 0);
-  return { root, update, hand, head, sword, tip, base, bladeMat };
-}
-
 // ---------- caricatured adults ----------
 export function makePerson({ coat = 0x6a5acd, robe = false, skin = 0xf6cdb0, hair = 0x6b5040, scale = 1, hat, beard, bald, belly = 1, tall = 1, nose = 0.05, iris = 0x5a3a20, browColor } = {}) {
   const root = new THREE.Group(), body = new THREE.Group(); root.add(body); body.scale.setScalar(scale);
@@ -330,16 +362,14 @@ export function makePerson({ coat = 0x6a5acd, robe = false, skin = 0xf6cdb0, hai
     const a = at(M(armGeo, coat, { k: 'cloth' }), s * 0.24 * belly, armY, 0); a.rotation.z = s * 0.3;
     a.add(at(M(S(0.055), skin, { k: 'skin' }), 0, -0.34, 0)); body.add(a); return a;
   });
-  const head = at(new THREE.Group(), 0, armY + 0.3, 0); body.add(head);
-  head.add(sc(M(S(0.24, 36, 28), skin, { k: 'skin' }), 1, 1.02, 0.95));
-  head.add(at(sc(M(S(nose, 20, 14), skin, { k: 'skin' }), 1, 0.9, 1.1), 0, -0.04, 0.24));
-  [-1, 1].forEach(s => head.add(at(sc(M(S(0.05), skin, { k: 'skin' }), 0.5, 0.9, 0.7), s * 0.235, -0.02, 0)));
-  const eyes = addEyes(head, { r: 0.05, x: 0.085, y: 0.04, z: 0.19, iris, tall: 1.1, brow: browColor ?? (hair === null ? 0x6b5040 : hair), browY: 0.06 });
-  if (bald) [-1, 1].forEach(s => head.add(at(sc(M(S(0.09), hair, { k: 'hair' }), 0.5, 0.9, 1.1), s * 0.2, 0.0, -0.05)));
-  else if (hair !== null) head.add(at(sc(M(S(0.25, 32, 24), hair, { k: 'hair' }), 1.02, 0.85, 1), 0, 0.06, -0.035));
-  if (beard) { const b = at(M(new THREE.ConeGeometry(0.18, 0.5, 28), beard, { k: 'hair' }), 0, -0.32, 0.08); b.rotation.x = Math.PI + 0.2; head.add(b); }
-  else addSmile(head, { r: 0.045, y: -0.12, z: 0.215 });
-  if (hat) hat(head);
+  // realistic head; hats, beards and side tufts were sized for the old big heads, so they hang
+  // off a scaled-down "legacy" group that matches the new head
+  const rh = realHead({ skin, iris, hairColor: hair ?? 0x6b5040, hair: hair === null ? null : bald ? 'bald' : 'short', size: 1.15, brow: browColor ?? (hair === null ? 0x6b5040 : hair), nose: nose / 0.05 });
+  const head = rh.head; at(head, 0, armY + 0.19, 0.02); body.add(head);
+  const eyes = { update: rh.update };
+  const lg = rh.legacy; lg.position.y = -0.03;
+  if (beard) { const b = at(M(new THREE.ConeGeometry(0.15, 0.42, 28), beard, { k: 'hair' }), 0, -0.3, 0.1); b.rotation.x = Math.PI + 0.2; lg.add(b); }
+  if (hat) hat(lg);
   let t = Math.random() * 10;
   function update(dt) {
     t += dt; eyes.update(dt);
@@ -487,53 +517,6 @@ export function makeBird(color = 0xf6f2ea) {
 }
 
 // ---------- fox ----------
-export function makeFox() {
-  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
-  const OR = 0xff7a26, WH = 0xfff7ec, DK = 0x3a2418;
-  body.add(sc(at(M(S(0.2), OR, { k: 'fur' }), 0, 0.3, 0), 0.8, 0.8, 1.25));
-  body.add(sc(at(M(S(0.13), WH, { k: 'fur' }), 0, 0.33, 0.15), 0.95, 1.15, 0.8));
-  // fluffy chest ruff
-  for (let i = 0; i < 5; i++) body.add(sc(at(M(S(0.06), WH, { k: 'fur' }), (i - 2) * 0.045, 0.42 - Math.abs(i - 2) * 0.02, 0.21), 1, 1.2, 0.8));
-  const legs = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([sx, sz]) => {
-    const g = CAP(0.035, 0.16, 10); g.translate(0, -0.12, 0);
-    const l = at(M(g, DK, { k: 'fur' }), sx * 0.08, 0.25, sz * 0.15); body.add(l); return l;
-  });
-  const head = at(new THREE.Group(), 0, 0.56, 0.24); body.add(head);
-  head.add(sc(M(S(0.17), OR, { k: 'fur' }), 1.12, 0.98, 1));
-  // fluffy cheek tufts
-  [-1, 1].forEach(s => { head.add(sc(at(M(S(0.085), WH, { k: 'fur' }), s * 0.1, -0.06, 0.07), 1.1, 0.8, 0.9)); const t = at(M(new THREE.ConeGeometry(0.05, 0.12, 12), WH, { k: 'fur' }), s * 0.18, -0.07, 0.02); t.rotation.z = s * 1.9; head.add(t); });
-  const snout = at(M(new THREE.ConeGeometry(0.06, 0.13, 20), WH, { k: 'fur' }), 0, -0.05, 0.18); snout.rotation.x = Math.PI / 2; head.add(snout);
-  head.add(at(M(S(0.028), 0x1a1210, { k: 'gloss' }), 0, -0.045, 0.248));
-  addSmile(head, { r: 0.03, y: -0.095, z: 0.2 });
-  [-1, 1].forEach(s => {
-    const ear = at(M(new THREE.ConeGeometry(0.085, 0.27, 16), OR, { k: 'fur' }), s * 0.1, 0.19, -0.02); ear.rotation.z = -s * 0.32; sc(ear, 1, 1, 0.55); head.add(ear);
-    ear.add(at(sc(M(new THREE.ConeGeometry(0.05, 0.16, 12), 0xffc8c0, { k: 'fur' }), 1, 1, 0.5), 0, -0.02, 0.03));
-    ear.add(at(M(new THREE.ConeGeometry(0.04, 0.08, 12), DK, { k: 'fur' }), 0, 0.1, 0));
-  });
-  const eyes = addEyes(head, { r: 0.05, x: 0.072, y: 0.035, z: 0.125, iris: 0xe0a020, tall: 1.3, spread: 0.3, lash: true, brow: 0xd85a18, browY: 0.04 });
-  // big plume of a tail, with a glowing fox-fire tip
-  const tail = at(new THREE.Group(), 0, 0.36, -0.24); body.add(tail);
-  [[0, 0.04, -0.12, 0.1, 1.5], [0, 0.08, -0.3, 0.14, 1.6], [0, 0.12, -0.48, 0.12, 1.3]].forEach(([x, y, z, r, l]) => tail.add(sc(at(M(S(r), OR, { k: 'fur' }), x, y, z), 0.95, 0.95, l)));
-  tail.add(sc(at(M(S(0.1), WH, { k: 'fur' }), 0, 0.14, -0.62), 1, 1, 1.25));
-  const fire = glowSprite(0xffa040, 0.45, 0.8); fire.position.set(0, 0.16, -0.7); tail.add(fire);
-  tail.rotation.x = 0.5;
-  let t = 0, phase = 0, glow = 0;
-  function update(dt, speed01 = 0, sitting = false, extra = {}) {
-    t += dt; phase += dt * (3 + 12 * speed01); eyes.update(dt);
-    const sw = Math.sin(phase) * 0.6 * speed01;
-    legs[0].rotation.x = sw; legs[3].rotation.x = sw; legs[1].rotation.x = -sw; legs[2].rotation.x = -sw;
-    tail.rotation.y = Math.sin(t * (sitting ? 2 : 5)) * 0.45;
-    let bx = sitting ? -0.35 : 0;
-    if (extra.pounce) { bx = -0.5 + extra.pounce * 0.9; legs.forEach((l, i) => l.rotation.x = i < 2 ? -1.1 : 0.9); }
-    body.rotation.x = THREE.MathUtils.lerp(body.rotation.x, bx, Math.min(1, dt * 10));
-    head.rotation.x = sitting ? 0.3 : 0; head.rotation.y = Math.sin(t * 0.7) * 0.3; head.rotation.z = Math.sin(t * 0.5) * 0.12;
-    body.position.y = Math.abs(Math.sin(phase)) * 0.04 * speed01 + (extra.hop || 0);
-    glow = THREE.MathUtils.lerp(glow, extra.cast ? 1 : 0, Math.min(1, dt * 8));
-    fire.scale.setScalar(0.45 + glow * 0.9 + Math.sin(t * 9) * 0.04); fire.material.opacity = 0.55 + glow * 0.4;
-  }
-  return { root, update, head, tailTip: fire };
-}
-
 export function makeRat() {
   const root = new THREE.Group();
   root.add(sc(at(M(S(0.085), 0xa8a8b2, { k: 'fur' }), 0, 0.075, 0), 0.8, 0.72, 1.4));
@@ -841,3 +824,5 @@ export function makeHeart(size = 1) {
   const m = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({ color: 0xff4a6a, emissive: 0xff2a4a, emissiveIntensity: 0.6, roughness: 0.2, clearcoat: 1 }));
   m.scale.setScalar(size * 1.4); g.add(m); g.add(glowSprite(0xff8aa0, 0.8 * size, 0.6)); g.userData.spin = m; return g;
 }
+
+// =================================================================== 比比 the guardian Pomeranian
