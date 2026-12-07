@@ -3,7 +3,7 @@
 // shell-fur hair. All original designs.
 import * as THREE from 'three';
 import { mat, starGeo } from './models.js';
-import { furMesh, mix, rgb, vnoise } from './fur.js';
+import { furMesh, mix, rgb, vnoise, taperTube } from './fur.js';
 
 const at = (o, x, y, z) => { o.position.set(x, y, z); return o; };
 const sc = (o, x, y, z) => { o.scale.set(x, y, z); return o; };
@@ -92,60 +92,157 @@ export function realHead({ skin = 0xe2b293, iris = 0x4a7aa8, hairColor = 0x5a403
   return { head, H, update, legacy };
 }
 
-// ---------- the little prince ----------
+// ---------- feature-animation eyes ----------
+// big, expressive and glossy: a large textured iris, bright catchlights, a lid with a thick
+// lash line and a few outward flicks. Exported so the animals can share them.
+const catchMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+export function heroEye(r, iris, lidMat, { lashes = 3, lashColor = 0x1e140e, tall = 1.12 } = {}) {
+  const g = new THREE.Group(), inner = new THREE.Group(); inner.scale.set(1, tall, 1); g.add(inner);
+  inner.add(M(S(r, 28, 20), scleraMat, false));
+  const ig = new THREE.SphereGeometry(r * 1.003, 28, 14, 0, Math.PI * 2, 0, 0.82); ig.rotateX(Math.PI / 2);
+  const uv = ig.attributes.uv, pos = ig.attributes.position;
+  for (let i = 0; i < uv.count; i++) { const x = pos.getX(i) / r, y = pos.getY(i) / r; uv.setXY(i, 0.5 + x * 0.68, 0.5 + y * 0.68); }
+  inner.add(new THREE.Mesh(ig, new THREE.MeshPhysicalMaterial({ map: irisTexture(iris), roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.01 })));
+  // two catchlights: they make the eyes read as alive from any distance
+  inner.add(at(M(S(r * 0.17, 12, 8), catchMat, false), r * 0.3, r * 0.34, r * 0.9));
+  inner.add(at(M(S(r * 0.08, 10, 6), catchMat, false), -r * 0.28, -r * 0.3, r * 0.93));
+  const lashMat = new THREE.MeshStandardMaterial({ color: lashColor, roughness: 0.6 });
+  const lidPivot = new THREE.Group(); inner.add(lidPivot);
+  lidPivot.add(M(new THREE.SphereGeometry(r * 1.1, 24, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), lidMat, false));
+  const lash = M(new THREE.TorusGeometry(r * 1.1, r * 0.11, 6, 24, Math.PI), lashMat, false); lash.rotation.set(Math.PI / 2, 0, Math.PI); lidPivot.add(lash);
+  for (let i = 0; i < lashes; i++) {
+    const l = M(new THREE.ConeGeometry(r * 0.09, r * 0.5, 5), lashMat, false), a = 0.55 + i * 0.32;
+    l.position.set(Math.cos(a) * r * 1.12, r * 0.02, Math.sin(a) * r * 1.0); l.rotation.set(0.2, 0, -1.1 - i * 0.15); l.scale.x = l.position.x < 0 ? 1 : 1;
+    lidPivot.add(l);
+  }
+  inner.add(M(new THREE.SphereGeometry(r * 1.07, 24, 8, 0, Math.PI * 2, Math.PI * 0.72, Math.PI * 0.28), lidMat, false));
+  let rest = -0.35;
+  return { g, lidPivot, setRest: v => { rest = v; }, blink: k => { lidPivot.rotation.x = rest + k * (1.3 + rest * -0.2); } };
+}
+
+// sculpted hair lock: a tapering, swooping tube from the scalp
+function lock(R, dir, swoop, len, r0, matl) {
+  const d = dir.clone().normalize(), p0 = d.clone().multiplyScalar(R * 0.92);
+  // the lock lifts a little off the scalp, then lies along it in the swoop direction
+  const p1 = p0.clone().addScaledVector(d, len * 0.16).addScaledVector(swoop, len * 0.42);
+  const p2 = p0.clone().addScaledVector(d, len * 0.1).addScaledVector(swoop, len * 0.85);
+  const p3 = p0.clone().addScaledVector(d, len * -0.02).addScaledVector(swoop, len * 1.12);
+  const g = taperTube([[p0.x, p0.y, p0.z, r0], [p1.x, p1.y, p1.z, r0 * 0.85], [p2.x, p2.y, p2.z, r0 * 0.5], [p3.x, p3.y, p3.z, r0 * 0.08]], 18, 10);
+  return M(g, matl);
+}
+
+// ---------- the little prince: a storybook hero ----------
 export function makePrince() {
   const root = new THREE.Group();
   const body = new THREE.Group(); root.add(body);
-  const GREEN = 0x2e6248, DGREEN = 0x24402e, SKIN = 0xe8bb9c, GOLD = 0xd9a83a, HAIR = 0xe2bf6e;
-  // legs: hip pivots, trousers, leather boots
-  const legGeo = CAP(0.043, 0.46); legGeo.translate(0, -0.27, 0);
+  const GREEN = 0x2d7a50, GREEN2 = 0x215c3c, SKIN = 0xf4c9aa, GOLD = 0xe6b54a, HAIR = 0xf2c55c, HAIR2 = 0xd9a23e, CREAM = 0xf2ead8, CAPE = 0x22407e;
+  const gold = mat(GOLD, 'metal'), cloth = mat(GREEN, 'cloth'), cloth2 = mat(GREEN2, 'cloth');
+  // legs: slim cream breeches and tall cuffed riding boots
+  const legGeo = CAP(0.04, 0.34); legGeo.translate(0, -0.21, 0);
   const legs = [-1, 1].map(s => {
-    const leg = at(M(legGeo, mat(DGREEN, 'cloth')), s * 0.065, 0.6, 0);
-    const boot = at(M(CAP(0.045, 0.1), mat(0x4a2e1c, 'gloss')), 0, -0.47, 0.0); leg.add(boot);
-    const toe = at(sc(M(S(0.05), mat(0x4a2e1c, 'gloss')), 0.9, 0.6, 1.5), 0, -0.53, 0.03); leg.add(toe);
+    const leg = at(M(legGeo, mat(CREAM, 'cloth')), s * 0.062, 0.56, 0);
+    const boot = at(M(new THREE.CylinderGeometry(0.047, 0.042, 0.24, 20), mat(0x5a3420, 'gloss')), 0, -0.4, 0); leg.add(boot);
+    const cuff = at(M(new THREE.CylinderGeometry(0.054, 0.05, 0.05, 20), mat(0x6a4028, 'gloss')), 0, -0.29, 0); leg.add(cuff);
+    const toe = at(sc(M(S(0.05), mat(0x5a3420, 'gloss')), 0.95, 0.62, 1.55), 0, -0.52, 0.03); leg.add(toe);
     body.add(leg); return leg;
   });
-  // long flared coat
-  const coatPts = [[0.0, 0.0], [0.19, 0.0], [0.2, 0.02], [0.17, 0.16], [0.14, 0.34], [0.14, 0.46], [0.155, 0.56], [0.12, 0.6], [0.05, 0.63], [0, 0.63]].map(([x, y]) => new THREE.Vector2(x, y));
-  const coatG = new THREE.LatheGeometry(coatPts, 40); coatG.scale(1, 1, 0.8);
-  body.add(at(M(coatG, mat(GREEN, 'cloth')), 0, 0.42, 0));
-  const belt = at(M(new THREE.TorusGeometry(0.143, 0.014, 10, 40), mat(0x4a2e1c, 'gloss')), 0, 0.8, 0); belt.rotation.x = Math.PI / 2; belt.scale.set(1, 0.8, 1); body.add(belt);
-  body.add(at(M(new THREE.BoxGeometry(0.04, 0.03, 0.012), mat(GOLD, 'metal')), 0, 0.8, 0.118));
-  for (let i = 0; i < 4; i++) body.add(at(M(S(0.008, 10, 8), mat(GOLD, 'metal')), 0, 0.98 - i * 0.05, 0.118 - i * 0.002));
-  [-1, 1].forEach(s => { const st = at(new THREE.Mesh(starGeo(0.028, 0.013, 0.008), mat(GOLD, 'metal')), s * 0.12, 1.035, 0); st.rotation.x = -Math.PI / 2; body.add(st); });
-  // arms: shoulder pivots
-  const armGeo = CAP(0.034, 0.36); armGeo.translate(0, -0.2, 0);
-  const arms = [-1, 1].map(s => {
-    const a = at(M(armGeo, mat(GREEN, 'cloth')), s * 0.15, 1.02, 0); a.rotation.z = s * 0.12;
-    a.add(at(sc(M(S(0.03), mat(SKIN, 'skin')), 0.85, 1.15, 0.7), 0, -0.42, 0)); body.add(a); return a;
+  // tailored coat: fitted waist, broad chest, flared skirt with gold piping
+  const coatPts = [[0, 0], [0.2, 0], [0.205, 0.015], [0.17, 0.14], [0.125, 0.3], [0.118, 0.37], [0.145, 0.46], [0.16, 0.51], [0.14, 0.555], [0.07, 0.58], [0, 0.58]].map(([x, y]) => new THREE.Vector2(x, y));
+  const coatG = new THREE.LatheGeometry(coatPts, 44); coatG.scale(1, 1, 0.78);
+  body.add(at(M(coatG, cloth), 0, 0.37, 0));
+  const hem = at(M(new THREE.TorusGeometry(0.2, 0.008, 8, 48), gold), 0, 0.375, 0); hem.rotation.x = Math.PI / 2; hem.scale.set(1, 0.78, 1); body.add(hem);
+  body.add(at(M(new THREE.BoxGeometry(0.012, 0.42, 0.006), gold), 0, 0.62, 0.1));          // front placket
+  for (let i = 0; i < 5; i++) body.add(at(M(S(0.0085, 12, 8), gold), 0.022, 0.9 - i * 0.045, 0.108 - Math.max(0, 2 - i) * 0.006));
+  const sash = at(M(new THREE.TorusGeometry(0.122, 0.016, 10, 44), mat(0xb8302e, 'cloth')), 0, 0.745, 0); sash.rotation.x = Math.PI / 2; sash.scale.set(1, 0.78, 1); body.add(sash);
+  body.add(at(new THREE.Mesh(starGeo(0.026, 0.012, 0.008), gold), 0, 0.745, 0.1));
+  // epaulettes with little fringes
+  [-1, 1].forEach(s => {
+    const e = at(sc(M(S(0.045, 20, 12), gold), 1, 0.35, 1), s * 0.15, 0.93, 0); body.add(e);
+    for (let i = 0; i < 7; i++) { const a = (i / 6 - 0.5) * 2.2; const fr = at(M(new THREE.CylinderGeometry(0.004, 0.004, 0.03, 5), gold), s * 0.15 + s * Math.cos(a) * 0.04, 0.905, Math.sin(a) * 0.035); body.add(fr); }
   });
-  const hand = new THREE.Object3D(); hand.position.set(0, -0.43, 0.01); arms[1].add(hand);
-  // the star sword: a slim, faintly glowing steel blade, gilded guard and a star pommel
-  const sword = new THREE.Group(); sword.position.set(0, -0.43, 0.01); arms[1].add(sword);
-  const bladeMat = new THREE.MeshPhysicalMaterial({ color: 0xe6eef6, metalness: 1, roughness: 0.12, emissive: 0x4a90d8, emissiveIntensity: 0.25, clearcoat: 1 });
-  const bladeGeo = new THREE.CylinderGeometry(0.003, 0.018, 0.5, 4, 1); bladeGeo.rotateX(Math.PI / 2); bladeGeo.scale(1, 0.35, 1); bladeGeo.translate(0, 0, 0.32);
+  // short royal cape over the shoulders
+  const capeG = new THREE.CylinderGeometry(0.13, 0.26, 0.52, 28, 6, true, Math.PI * 0.62, Math.PI * 0.76);
+  const capeM = mat(CAPE, 'cloth', { side: THREE.DoubleSide });
+  const capePivot = at(new THREE.Group(), 0, 0.93, -0.01); body.add(capePivot);
+  const cape = at(M(capeG, capeM), 0, -0.26, 0); cape.scale.z = 0.8; capePivot.add(cape);
+  // arms: shoulder pivots, cuffed sleeves, white gloves
+  const armGeo = CAP(0.035, 0.28); armGeo.translate(0, -0.16, 0);
+  const arms = [-1, 1].map(s => {
+    const a = at(M(armGeo, cloth), s * 0.165, 0.9, 0); a.rotation.z = s * 0.12;
+    const cf = at(M(new THREE.CylinderGeometry(0.04, 0.042, 0.04, 16), cloth2), 0, -0.3, 0); a.add(cf);
+    a.add(at(M(new THREE.TorusGeometry(0.041, 0.005, 6, 20), gold), 0, -0.285, 0));
+    a.add(at(sc(M(S(0.032), mat(0xf4f0e6, 'cloth')), 0.9, 1.1, 0.75), 0, -0.35, 0)); body.add(a); return a;
+  });
+  arms.forEach(a => a.children.forEach(c => { if (c.geometry && c.geometry.type === 'TorusGeometry') c.rotation.x = Math.PI / 2; }));
+  const hand = new THREE.Object3D(); hand.position.set(0, -0.36, 0.01); arms[1].add(hand);
+  // the star sword
+  const sword = new THREE.Group(); sword.position.set(0, -0.36, 0.01); arms[1].add(sword);
+  const bladeMat = new THREE.MeshPhysicalMaterial({ color: 0xeaf2fa, metalness: 1, roughness: 0.1, emissive: 0x5aa0ff, emissiveIntensity: 0.3, clearcoat: 1 });
+  const bladeGeo = new THREE.CylinderGeometry(0.003, 0.019, 0.5, 4, 1); bladeGeo.rotateX(Math.PI / 2); bladeGeo.scale(1, 0.35, 1); bladeGeo.translate(0, 0, 0.32);
   const blade = new THREE.Mesh(bladeGeo, bladeMat); blade.castShadow = true; sword.add(blade);
-  sword.add(at(M(new THREE.BoxGeometry(0.11, 0.018, 0.02), mat(GOLD, 'metal')), 0, 0, 0.07));
-  const grip = at(M(new THREE.CylinderGeometry(0.011, 0.011, 0.08, 10), mat(0x3a2440, 'cloth')), 0, 0, 0.025); grip.rotation.x = Math.PI / 2; sword.add(grip);
-  sword.add(at(new THREE.Mesh(starGeo(0.026, 0.012, 0.01), mat(GOLD, 'metal')), 0, 0, -0.025));
+  sword.add(at(M(new THREE.BoxGeometry(0.12, 0.02, 0.022), gold), 0, 0, 0.07));
+  const grip = at(M(new THREE.CylinderGeometry(0.011, 0.011, 0.08, 10), mat(0x3a2a5a, 'cloth')), 0, 0, 0.025); grip.rotation.x = Math.PI / 2; sword.add(grip);
+  sword.add(at(new THREE.Mesh(starGeo(0.028, 0.013, 0.01), gold), 0, 0, -0.025));
   const tip = at(new THREE.Object3D(), 0, 0, 0.57), base = at(new THREE.Object3D(), 0, 0, 0.14); sword.add(tip); sword.add(base);
-  // head: a child's proportions (slightly larger head, softer features), tousled golden hair
-  const hd = realHead({ skin: SKIN, iris: 0x3d7fc0, hairColor: HAIR, hair: 'tousled', size: 1.28, brow: 0xb88a40, lips: 0xc8806e, nose: 0.7 });
-  const head = hd.head; at(head, 0, 1.235, 0.005); body.add(head);
-  // collar + fluttering scarf
-  const collar = at(M(new THREE.TorusGeometry(0.05, 0.022, 10, 24), mat(GOLD, 'cloth')), 0, 1.06, 0); collar.rotation.x = Math.PI / 2; body.add(collar);
+
+  // ---- head: big, appealing proportions; large expressive eyes; sculpted golden hair ----
+  const head = at(new THREE.Group(), 0, 1.13, 0.01); body.add(head);
+  const H = new THREE.Group(); head.add(H);
+  const sk = mat(SKIN, 'skin', { roughness: 0.45, sheen: 0.6, sheenColor: new THREE.Color(0xffa08a), sheenRoughness: 0.4 });
+  sk.normalScale.set(0.04, 0.04);
+  H.add(at(sc(M(S(0.13, 48, 36), sk), 0.93, 1, 0.95), 0, 0.02, -0.01));
+  H.add(at(sc(M(S(0.1, 40, 30), sk), 0.86, 0.8, 0.86), 0, -0.05, 0.024));
+  H.add(at(sc(M(S(0.04, 24, 16), sk), 1, 0.8, 0.85), 0, -0.112, 0.05));
+  const blush = mat(0xf4b9a2, 'skin', { roughness: 0.5 }); blush.normalScale.set(0.03, 0.03);
+  [-1, 1].forEach(s => H.add(at(sc(M(S(0.026, 20, 14), blush, false), 1, 0.65, 0.35), s * 0.066, -0.045, 0.08)));
+  H.add(at(sc(M(S(0.017, 20, 14), sk), 1.1, 0.9, 1.05), 0, -0.028, 0.124));                   // button nose
+  [-1, 1].forEach(s => H.add(at(sc(M(S(0.03, 18, 12), sk), 0.42, 1, 0.72), s * 0.118, -0.012, 0.0)));
+  // a warm, slightly lopsided smile
+  const smile = M(new THREE.TorusGeometry(0.024, 0.0038, 8, 24, 2.1), mat(0x9a3c3a, 'skin'), false);
+  smile.rotation.z = Math.PI + (Math.PI - 2.1) / 2 + 0.08; at(smile, 0.003, -0.058, 0.116); smile.rotation.x = -0.25; H.add(smile);
+  const eyes = [-1, 1].map(s => { const e = heroEye(0.03, 0x3a8ad8, sk); at(e.g, s * 0.049, 0.008, 0.088); e.g.rotation.y = s * 0.12; H.add(e.g); return e; });
+  const browMat = mat(0xc8902e, 'hair');
+  const brows = [-1, 1].map(s => { const b = M(new THREE.TorusGeometry(0.032, 0.0045, 6, 18, 1.5), browMat, false); b.rotation.z = Math.PI / 2 - 0.75 + s * 0.12; at(b, s * 0.05, 0.022, 0.112); H.add(b); return b; });
+  H.add(at(M(new THREE.CylinderGeometry(0.04, 0.046, 0.09, 20), sk), 0, -0.15, -0.012));
+  // hair: a solid sculpted cap plus swooping locks; two tones for depth
+  const hm1 = mat(HAIR, 'hair'), hm2 = mat(HAIR2, 'hair');
+  const capG = new THREE.SphereGeometry(0.136, 44, 30, 0, Math.PI * 2, 0, 1.55); capG.rotateX(-0.5);
+  H.add(at(M(capG, hm2), 0, 0.03, -0.012));
+  const R = 0.135, V = (x, y, z) => new THREE.Vector3(x, y, z), ctr = V(0, 0.03, -0.012);
+  const locks = [
+    // crown: tousled, sweeping up and to his right with the signature swoop
+    [V(0, 1, 0.25), V(0.75, 0.25, -0.35), 0.15, 0.046], [V(0.25, 1, 0), V(0.8, 0.1, -0.45), 0.14, 0.044], [V(-0.3, 1, 0.15), V(0.65, 0.3, -0.3), 0.15, 0.044],
+    [V(0, 0.9, -0.4), V(0.2, -0.1, -0.9), 0.14, 0.046], [V(-0.35, 0.9, -0.3), V(-0.5, -0.1, -0.8), 0.13, 0.042], [V(0.4, 0.9, -0.3), V(0.6, -0.15, -0.7), 0.12, 0.04],
+    [V(-0.15, 1, -0.1), V(0.3, 0.2, -0.9), 0.14, 0.044], [V(-0.5, 0.85, 0.2), V(-0.3, 0.1, -0.9), 0.12, 0.04],
+    // fringe across the forehead
+    [V(-0.2, 0.75, 0.65), V(0.55, -0.2, 0.35), 0.13, 0.032], [V(0.05, 0.8, 0.6), V(0.6, -0.35, 0.3), 0.12, 0.03], [V(0.3, 0.75, 0.55), V(0.6, -0.5, 0.2), 0.1, 0.026], [V(-0.45, 0.7, 0.5), V(0.2, -0.5, 0.4), 0.1, 0.026],
+    // sides over the ears and the back of the neck
+    [V(-0.85, 0.35, 0.1), V(-0.2, -0.8, 0.1), 0.1, 0.03], [V(0.85, 0.35, 0.05), V(0.25, -0.8, 0.1), 0.1, 0.03],
+    [V(-0.7, 0.4, -0.5), V(-0.2, -0.7, -0.3), 0.11, 0.032], [V(0.7, 0.4, -0.5), V(0.25, -0.7, -0.3), 0.11, 0.032],
+    [V(0, 0.4, -0.95), V(0, -0.8, -0.3), 0.11, 0.036], [V(-0.4, 0.3, -0.85), V(-0.1, -0.8, -0.3), 0.1, 0.032], [V(0.4, 0.3, -0.85), V(0.15, -0.8, -0.3), 0.1, 0.032],
+    // a couple of playful flyaways
+    [V(0.1, 1, 0.1), V(0.2, 0.9, -0.3), 0.07, 0.016], [V(0.5, 0.9, 0.2), V(0.8, 0.5, 0.1), 0.06, 0.014],
+  ];
+  locks.forEach(([d, sw, len, r0], i) => { const l = lock(R, d, sw.normalize(), len, r0, i % 3 ? hm1 : hm2); l.position.copy(ctr); H.add(l); });
+  // high collar and the fluttering golden scarf
+  const collar = at(M(new THREE.CylinderGeometry(0.058, 0.07, 0.05, 20, 1, true), mat(CREAM, 'cloth', { side: THREE.DoubleSide })), 0, 0.975, 0); body.add(collar);
   const N = 14, sGeo = new THREE.BufferGeometry(), sPos = new Float32Array((N + 1) * 2 * 3), idx = [];
-  for (let i = 0; i < N; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  for (let i = 0; i < N; i++) { const a2 = i * 2; idx.push(a2, a2 + 1, a2 + 2, a2 + 1, a2 + 3, a2 + 2); }
   const sUV = new Float32Array((N + 1) * 4); for (let i = 0; i <= N; i++) sUV.set([i / N, 0, i / N, 1], i * 4);
   sGeo.setIndex(idx); sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3)); sGeo.setAttribute('uv', new THREE.BufferAttribute(sUV, 2));
-  const scarf = new THREE.Mesh(sGeo, mat(GOLD, 'cloth', { side: THREE.DoubleSide })); scarf.castShadow = true; scarf.frustumCulled = false;
+  const scarf = new THREE.Mesh(sGeo, mat(0xf2c23c, 'cloth', { side: THREE.DoubleSide })); scarf.castShadow = true; scarf.frustumCulled = false;
   body.add(scarf);
 
-  let phase = 0, time = 0;
+  let phase = 0, time = 0, look = 0;
   const ease = t => 1 - Math.pow(1 - t, 3);
   function update(dt, speed01, extra = {}) {
     time += dt; phase += dt * (4 + 7 * speed01);
-    hd.update(dt);
+    let k = 0; if ((time % 4.3) < 0.15) k = Math.sin(Math.PI * (time % 4.3) / 0.15);
+    eyes.forEach(e => e.blink(k));
+    // expressive brows: determined in combat, soft otherwise
+    const fierce = extra.swing != null || extra.cast || extra.dash ? 1 : 0, sad = extra.hurt ? 1 : 0;
+    look = THREE.MathUtils.lerp(look, fierce - sad, Math.min(1, dt * 8));
+    brows.forEach((b, i) => { const s = i ? 1 : -1; b.rotation.z = Math.PI / 2 - 0.75 + s * (0.12 - look * 0.28); b.position.y = 0.022 - Math.abs(look) * 0.004; });
     const sw = Math.sin(phase) * 0.6 * speed01;
     legs[0].rotation.x = sw; legs[1].rotation.x = -sw;
     arms[1].rotation.z = 0.12; body.rotation.y = 0;
@@ -155,23 +252,26 @@ export function makePrince() {
     else { arms[1].rotation.x = -2.6; arms[0].rotation.x = -sw * 0.8; }
     if (extra.reach) { arms[1].rotation.x = -1.2; arms[0].rotation.x = -1.2; }
     if (extra.swing != null) {
-      const k = ease(Math.min(1, extra.swing)), c = extra.combo || 0;
+      const kk = ease(Math.min(1, extra.swing)), c = extra.combo || 0;
       sword.rotation.x = Math.PI / 2;
-      if (c === 2) { arms[1].rotation.x = -3.0 + k * 2.6; arms[1].rotation.z = 0.1; body.rotation.y = 0; arms[0].rotation.x = -0.6; }
-      else { const d = c === 0 ? 1 : -1; arms[1].rotation.x = -1.45; arms[1].rotation.z = 0.2 + d * (1.1 - 2.2 * k) * 0.6; body.rotation.y = d * (0.9 - 1.8 * k); arms[0].rotation.x = 0.5; }
+      if (c === 2) { arms[1].rotation.x = -3.0 + kk * 2.6; arms[1].rotation.z = 0.1; body.rotation.y = 0; arms[0].rotation.x = -0.6; }
+      else { const d = c === 0 ? 1 : -1; arms[1].rotation.x = -1.45; arms[1].rotation.z = 0.2 + d * (1.1 - 2.2 * kk) * 0.6; body.rotation.y = d * (0.9 - 1.8 * kk); arms[0].rotation.x = 0.5; }
     }
     if (extra.cast) { arms[0].rotation.x = arms[1].rotation.x = -2.9; arms[0].rotation.z = -0.4; sword.rotation.x = Math.PI / 2; } else arms[0].rotation.z = -0.12;
     if (extra.dash) { body.rotation.x = 0.4; arms[0].rotation.x = 1.0; arms[1].rotation.x = 0.9; }
     const b = Math.abs(Math.sin(phase));
-    body.position.y = b * 0.025 * speed01 + Math.sin(time * 1.6) * 0.003;
-    body.scale.set(1, 1 + Math.sin(time * 1.6) * 0.004, 1);
-    if (!extra.dash) body.rotation.x = speed01 * 0.08 + (extra.hurt ? -0.2 : 0);
-    head.rotation.z = Math.sin(time * 1.1) * 0.03; head.rotation.x = -speed01 * 0.05; head.rotation.y = Math.sin(time * 0.5) * 0.12;
+    body.position.y = b * 0.03 * speed01 + Math.sin(time * 1.8) * 0.004;
+    body.scale.set(1 + (1 - b) * 0.012 * speed01, 1 - (1 - b) * 0.015 * speed01 + Math.sin(time * 1.8) * 0.005, 1);
+    if (!extra.dash) body.rotation.x = speed01 * 0.1 + (extra.hurt ? -0.22 : 0);
+    head.rotation.z = Math.sin(time * 1.1) * 0.04; head.rotation.x = -speed01 * 0.06; head.rotation.y = Math.sin(time * 0.5) * 0.14;
+    const wind = Math.min(1, speed01 + (extra.wind || 0));
+    capePivot.rotation.x = -0.05 - wind * 0.55 + Math.sin(time * (3 + 5 * wind)) * 0.04 * (0.3 + wind);
+    cape.scale.y = 1 - wind * 0.12;
     const len = 0.35 + 0.45 * speed01 + (extra.wind || 0);
     for (let i = 0; i <= N; i++) {
-      const t = i / N, w2 = Math.min(1, speed01 + (extra.wind || 0));
-      const wav = Math.sin(time * (7 + 6 * speed01) - i * 0.8) * 0.05 * t * (0.4 + w2);
-      const x = 0.05 + wav * 0.6, y = 1.05 - t * (0.3 * (1 - w2) + 0.05) + wav, z = -0.07 - t * len;
+      const t = i / N;
+      const wav = Math.sin(time * (7 + 6 * speed01) - i * 0.8) * 0.05 * t * (0.4 + wind);
+      const x = 0.05 + wav * 0.6, y = 0.97 - t * (0.3 * (1 - wind) + 0.05) + wav, z = -0.07 - t * len;
       const w = 0.045 * (1 - t * 0.3);
       sPos.set([x, y + w, z, x, y - w, z], i * 6);
     }
