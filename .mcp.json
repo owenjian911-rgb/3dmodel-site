@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "siemens-icx": {
+      "type": "http",
+      "url": "https://gs.siemens-icx.com.cn:8945/mcp"
+    }
+  }
+}
